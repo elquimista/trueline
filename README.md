@@ -1,0 +1,96 @@
+# TrueLine
+
+A fast, native, lightweight SIP softphone for macOS: audio calls and text messaging, with no Qt, no Electron and no third-party code. The whole app is about **4.5 MB** and is built on Apple frameworks only.
+
+- **Calls:** make and receive calls; hold, resume, mute, DTMF keypad, blind transfer, call waiting with swap, early media and ringback.
+- **Audio:** Opus (HD voice) and G.711 μ-law/A-law, Apple voice processing (echo cancellation, noise suppression, gain control), an adaptive jitter buffer with loss concealment, and DSCP-marked RTP.
+- **Messaging:** SIP `MESSAGE` texting in both directions, including CPIM, delivery status, retry, and notification banners with inline reply.
+- **Accounts:** several accounts at once, UDP/TCP/TLS, DNS SRV, digest auth (MD5 and SHA-256), NAT detection with contact rewrite, keep-alives, auto-reconnect on network change and wake, optional STUN, and passwords stored in the Keychain.
+- **Mac-native UX:**
+  - a floating, non-activating call banner that never steals focus
+  - a menu bar extra with quick dial
+  - Contacts integration for names, photos and search
+  - `tel:`/`sip:`/`callto:` link handling
+  - Dock badges, Do Not Disturb, launch at login
+  - full keyboard control (⌘N new call, ⇧⌘A answer, ⇧⌘E end, ⇧⌘M mute, ⇧⌘H hold, ⌘1–4 sections)
+  - a built-in SIP log for troubleshooting
+- **Security:** requests from addresses other than your server are ignored by default, which blocks SIP scanners and "ghost calls".
+
+## Build and run
+
+You need Xcode 16 or later (Swift 6 toolchain); TrueLine runs on macOS 14 Sonoma or later.
+
+```bash
+make app        # builds build/TrueLine.app (ad-hoc signed, hardened runtime)
+make run        # builds and launches
+make universal  # Apple silicon + Intel
+make test       # engine unit tests + end-to-end call-flow tests
+```
+
+To distribute it, sign with your Developer ID and notarize:
+
+```bash
+SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" scripts/build-app.sh universal
+xcrun notarytool submit build/TrueLine.app ...   # after zipping
+```
+
+You can open `Package.swift` in Xcode to edit and debug. Launch the bundled app (`make run`) when you need microphone, Contacts or notification permissions, because macOS grants those to app bundles.
+
+> Each ad-hoc-signed rebuild looks like a new app to macOS privacy controls, so you'll be asked for microphone access again after rebuilding. Signing with a stable Developer ID identity avoids that.
+
+## Try it without a provider
+
+`trueline-demo` is a local SIP server with an echo test and a bot:
+
+```bash
+make demo
+```
+
+In TrueLine, add the account: username **me**, any password, server **127.0.0.1:5080**, transport UDP. Then:
+
+- call **600** for an echo test: you hear yourself, which proves audio works in both directions
+- call or text **bob**: a bot that answers after a few rings and replies to texts
+- type `call`, `text hello` or `hangup` in the demo terminal to have Bob call you, text you or hang up
+
+## Architecture
+
+```
+Sources/
+  TrueLineKit/            Pure-Swift engine (no UI, no dependencies)
+    Support/              UDP sockets, DNS SRV (dnssd), TCP/TLS (Network.framework), locks, ring buffers
+    SIP/                  Message parser/serializer, URIs, Via, digest auth, SIP trace
+    SDP/                  Session descriptions and offer/answer negotiation
+    Media/                RTP, jitter buffer, G.711, Opus (AudioToolbox), resampling,
+                          AVAudioEngine voice-processing I/O, DTMF (RFC 4733), STUN, tones
+    Engine/               PhoneEngine (queues, codecs, network monitor), SIPAgent (one per account:
+                          transport, transactions, registration, calls, REFER, MESSAGE, MWI), models
+  TrueLine/               SwiftUI + AppKit app
+    App/                  App entry, delegate (links, quit, wake), PhoneModel, ringer, notifications
+    Stores/               JSON persistence, Keychain, Contacts
+    Views/                Keypad, Recents, Messages, Contacts, Settings, menu bar, SIP log
+    Windows/              Floating call panel (NSPanel hosting SwiftUI)
+  TrueLineDemo/           Local SIP server + bot for development and demos
+Tests/TrueLineKitTests/   Parser/SDP/media unit tests and full call flows over real sockets
+```
+
+Threading model:
+
+- **SIP queue:** all SIP state lives on one serial queue (transactions, dialogs, registration), so there are no locks in the protocol code.
+- **Media queue:** a 10 ms clock pumps capture → encode → RTP and RTP → jitter buffer → playback rings.
+- **Device queue:** audio devices are opened and closed on their own queue, so a slow device can't stall the UI or media.
+- **Real-time audio thread:** only touches lock-light ring buffers.
+
+The microphone is open only while a call needs it.
+
+## Status and roadmap
+
+The engine is covered by 24 tests, including end-to-end flows between two agents through a digest-authenticating proxy: registration, calls with two-way Opus RTP, hold/resume, DTMF, mute, cancel, decline, unknown number, two-way texting and blind transfer.
+
+Not done yet, in rough priority order:
+
+1. **Interop testing** against your provider(s), Asterisk/FreePBX and FreeSWITCH. Use the SIP log (⌥⌘L) to diagnose anything that doesn't connect.
+2. **SRTP** (SDES, AES-CM-128/HMAC-SHA1-80) for encrypted media alongside TLS.
+3. **ICE** for difficult NATs, and IPv6 for UDP signalling and media (TCP/TLS already handle IPv6).
+4. **Texting through provider APIs:** for providers that only offer SMS over HTTP (Twilio, Telnyx, Bandwidth). The messaging layer is ready for this.
+5. Attended transfer, conferencing, call recording, SUBSCRIBE for voicemail (MWI) when the server doesn't send it unsolicited, and PRACK (100rel).
+6. A signed and notarized release with automatic updates.

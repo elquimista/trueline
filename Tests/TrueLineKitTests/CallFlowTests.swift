@@ -1,0 +1,170 @@
+@testable import TrueLineKit
+import XCTest
+
+/// End-to-end tests: two TrueLine agents talking through a local registrar/proxy over real UDP sockets.
+final class CallFlowTests: XCTestCase {
+    final class Recorder {
+        var registration: RegistrationState = .unregistered
+        var calls: [UUID: CallInfo] = [:]
+        var incoming: [CallInfo] = []
+        var messages: [IncomingMessage] = []
+        var statuses: [UUID: MessageDeliveryStatus] = [:]
+
+        func handle(_ event: AgentEvent) {
+            switch event {
+            case .registration(let state): registration = state
+            case .incomingCall(let info):
+                incoming.append(info)
+                calls[info.id] = info
+            case .callUpdated(let info): calls[info.id] = info
+            case .message(let message): messages.append(message)
+            case .messageStatus(let id, let status): statuses[id] = status
+            case .voicemail: break
+            }
+        }
+    }
+
+    private var server: TestSIPServer!
+    private var engine: PhoneEngine!
+    private var alice: SIPAgent!
+    private var bob: SIPAgent!
+    private let aliceLog = Recorder()
+    private let bobLog = Recorder()
+
+    override func setUpWithError() throws {
+        server = try TestSIPServer(passwords: ["alice": "wonderland", "bob": "builder"])
+        engine = PhoneEngine(headless: true)
+        alice = makeAgent("alice", "wonderland", recorder: aliceLog)
+        bob = makeAgent("bob", "builder", recorder: bobLog)
+        alice.start()
+        bob.start()
+        waitUntil { self.aliceLog.registration == .registered && self.bobLog.registration == .registered }
+    }
+
+    override func tearDown() {
+        let done = expectation(description: "stopped")
+        done.expectedFulfillmentCount = 2
+        alice.stop { done.fulfill() }
+        bob.stop { done.fulfill() }
+        wait(for: [done], timeout: 5)
+        server.stop()
+    }
+
+    private func makeAgent(_ user: String, _ password: String, recorder: Recorder) -> SIPAgent {
+        var account = AccountConfiguration()
+        account.username = user
+        account.displayName = user.capitalized
+        account.domain = "127.0.0.1:\(server.port)"
+        account.transport = .udp
+        return engine.makeAgent(account: account, password: password) { recorder.handle($0) }
+    }
+
+    private func waitUntil(timeout: TimeInterval = 6, file: StaticString = #filePath, line: UInt = #line,
+                           _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertTrue(condition(), "Timed out", file: file, line: line)
+    }
+
+    func testRegistrationUsesDigestAuth() {
+        XCTAssertGreaterThanOrEqual(server.requests("REGISTER"), 4) // challenge + authorised, per agent
+    }
+
+    func testCallAnswerHoldDTMFAndHangup() throws {
+        let callID = alice.call("bob")
+        waitUntil { self.bobLog.incoming.count == 1 }
+        let incoming = try XCTUnwrap(bobLog.incoming.first)
+        XCTAssertEqual(incoming.remoteUser, "alice")
+        XCTAssertEqual(incoming.remoteName, "Alice")
+        waitUntil { self.aliceLog.calls[callID]?.phase == .ringing }
+
+        bob.answer(incoming.id)
+        waitUntil { self.aliceLog.calls[callID]?.phase == .active && self.bobLog.calls[incoming.id]?.phase == .active }
+        XCTAssertEqual(aliceLog.calls[callID]?.codec, .opus)
+        XCTAssertNotNil(aliceLog.calls[callID]?.connectedAt)
+
+        // Media flows both ways (headless engine sends encoded silence every 20 ms).
+        waitUntil { (self.alice.quality(for: callID)?.packetsReceived ?? 0) > 25
+            && (self.bob.quality(for: incoming.id)?.packetsReceived ?? 0) > 25 }
+
+        alice.setHold(callID, true)
+        waitUntil { self.bobLog.calls[incoming.id]?.isRemoteOnHold == true && self.aliceLog.calls[callID]?.isOnHold == true }
+        alice.setHold(callID, false)
+        waitUntil { self.bobLog.calls[incoming.id]?.isRemoteOnHold == false && self.aliceLog.calls[callID]?.isOnHold == false }
+
+        alice.sendDTMF(callID, "5")
+        alice.setMuted(callID, true)
+        waitUntil { self.aliceLog.calls[callID]?.isMuted == true }
+
+        alice.hangup(callID)
+        waitUntil { self.bobLog.calls[incoming.id]?.phase == .ended(.remoteHangup) }
+        XCTAssertEqual(aliceLog.calls[callID]?.phase, .ended(.localHangup))
+    }
+
+    func testCallerCancelsWhileRinging() throws {
+        let callID = alice.call("bob")
+        waitUntil { self.bobLog.incoming.count == 1 && self.aliceLog.calls[callID]?.phase == .ringing }
+        alice.hangup(callID)
+        let incoming = try XCTUnwrap(bobLog.incoming.first)
+        waitUntil { self.bobLog.calls[incoming.id]?.phase == .ended(.missed) }
+        XCTAssertEqual(aliceLog.calls[callID]?.phase, .ended(.cancelled))
+    }
+
+    func testCalleeDeclines() throws {
+        let callID = alice.call("bob")
+        waitUntil { self.bobLog.incoming.count == 1 }
+        bob.decline(try XCTUnwrap(bobLog.incoming.first).id)
+        waitUntil { self.aliceLog.calls[callID]?.phase == .ended(.busy) }
+    }
+
+    func testUnknownNumber() {
+        let callID = alice.call("nobody")
+        waitUntil { self.aliceLog.calls[callID]?.phase == .ended(.notFound) }
+    }
+
+    func testTextMessagesBothWays() throws {
+        let id = alice.sendMessage(to: "bob", text: "Hello from TrueLine 👋")
+        waitUntil { self.aliceLog.statuses[id] == .sent && self.bobLog.messages.count == 1 }
+        let message = try XCTUnwrap(bobLog.messages.first)
+        XCTAssertEqual(message.text, "Hello from TrueLine 👋")
+        XCTAssertEqual(message.fromUser, "alice")
+
+        let reply = bob.sendMessage(to: "alice", text: "Hi!")
+        waitUntil { self.bobLog.statuses[reply] == .sent && self.aliceLog.messages.first?.text == "Hi!" }
+
+        let failed = alice.sendMessage(to: "ghost", text: "anyone?")
+        waitUntil {
+            if case .failed = self.aliceLog.statuses[failed] { return true }
+            return false
+        }
+    }
+
+    func testBlindTransfer() throws {
+        // Alice calls Bob, Bob transfers Alice to Carol.
+        let carolLog = Recorder()
+        server.passwords["carol"] = "c4rol"
+        let carol = makeAgent("carol", "c4rol", recorder: carolLog)
+        carol.start()
+        defer {
+            let done = expectation(description: "carol stopped")
+            carol.stop { done.fulfill() }
+            wait(for: [done], timeout: 5)
+        }
+        waitUntil { carolLog.registration == .registered }
+
+        let callID = alice.call("bob")
+        waitUntil { self.bobLog.incoming.count == 1 }
+        let bobCall = try XCTUnwrap(bobLog.incoming.first).id
+        bob.answer(bobCall)
+        waitUntil { self.aliceLog.calls[callID]?.phase == .active }
+
+        bob.transfer(bobCall, to: "carol")
+        waitUntil { carolLog.incoming.count == 1 }
+        carol.answer(try XCTUnwrap(carolLog.incoming.first).id)
+        waitUntil { self.bobLog.calls[bobCall]?.phase == .ended(.transferred) }
+        let transferred = aliceLog.calls.values.first { $0.transferredFrom == callID }
+        XCTAssertEqual(transferred?.phase, .active)
+    }
+}

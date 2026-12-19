@@ -1,0 +1,402 @@
+import AVFoundation
+import ServiceManagement
+import SwiftUI
+import TrueLineKit
+
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            AccountsSettings()
+                .tabItem { Label("Accounts", systemImage: "person.crop.circle") }
+            AudioSettings()
+                .tabItem { Label("Audio", systemImage: "speaker.wave.2") }
+            GeneralSettings()
+                .tabItem { Label("General", systemImage: "gearshape") }
+            AdvancedSettings()
+                .tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }
+        }
+        .frame(width: 640, height: 520)
+    }
+}
+
+// MARK: - Accounts
+
+private struct AccountsSettings: View {
+    @Environment(PhoneModel.self) private var model
+    @State private var selection: UUID?
+    @State private var adding = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                List(selection: $selection) {
+                    ForEach(model.accounts) { account in
+                        HStack(spacing: 8) {
+                            StatusDot(state: account.isEnabled ? model.registration[account.id] : .disabled)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(account.title).lineLimit(1)
+                                Text(account.address).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        .tag(account.id)
+                    }
+                }
+                .listStyle(.bordered(alternatesRowBackgrounds: false))
+                HStack(spacing: 0) {
+                    Button {
+                        adding = true
+                        selection = nil
+                    } label: { Image(systemName: "plus").frame(width: 24, height: 20) }
+                    Button {
+                        if let selection { model.deleteAccount(selection) }
+                        selection = model.accounts.first?.id
+                    } label: { Image(systemName: "minus").frame(width: 24, height: 20) }
+                    .disabled(selection == nil)
+                    Spacer()
+                }
+                .buttonStyle(.borderless)
+                .padding(4)
+            }
+            .frame(width: 190)
+            .padding([.leading, .vertical], 16)
+
+            Group {
+                if adding {
+                    AccountEditor(account: AccountConfiguration(), isNew: true) { saved in
+                        adding = false
+                        selection = saved.id
+                    }
+                    .id("new")
+                } else if let account = model.account(selection) {
+                    AccountEditor(account: account, isNew: false) { _ in }
+                        .id(account.id)
+                } else {
+                    ContentUnavailableView {
+                        Label("No Account Selected", systemImage: "person.crop.circle")
+                    } actions: {
+                        Button("Add Account") { adding = true }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onAppear {
+            if selection == nil { selection = model.accounts.first?.id }
+            if model.accounts.isEmpty { adding = true }
+        }
+    }
+}
+
+private struct AccountEditor: View {
+    @Environment(PhoneModel.self) private var model
+    @State var account: AccountConfiguration
+    var isNew: Bool
+    var onSave: (AccountConfiguration) -> Void
+    @State private var password = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !isNew {
+                let state = model.registration[account.id]
+                HStack(spacing: 8) {
+                    StatusDot(state: account.isEnabled ? state : .disabled)
+                    Text(StatusDot.text(for: account.isEnabled ? state : .disabled))
+                        .font(.system(size: 12))
+                        .lineLimit(2)
+                    Spacer()
+                    if model.accounts.count > 1 {
+                        Toggle("Default", isOn: Binding(get: { model.defaultAccountID == account.id },
+                                                         set: { if $0 { model.defaultAccountID = account.id } }))
+                            .toggleStyle(.checkbox)
+                            .help("Use for outgoing calls by default")
+                    }
+                    Button("Reconnect") { model.reconnect(account.id) }
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+            }
+            AccountForm(account: $account, password: $password, isNew: isNew, onSave: onSave)
+        }
+    }
+}
+
+/// The account fields, shared by onboarding and Settings.
+struct AccountForm: View {
+    @Environment(PhoneModel.self) private var model
+    @Binding var account: AccountConfiguration
+    @Binding var password: String
+    var isNew: Bool
+    var onSave: (AccountConfiguration) -> Void = { _ in }
+    @State private var showAdvanced = false
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Username", text: $account.username, prompt: Text("1001 or +15551234567"))
+                SecureField("Password", text: $password, prompt: Text(isNew ? "Required" : "Unchanged"))
+                TextField("Server", text: $account.domain, prompt: Text("sip.example.com"))
+                Picker("Transport", selection: $account.transport) {
+                    ForEach(SIPTransportKind.allCases) { Text($0.displayName).tag($0) }
+                }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("Sign In")
+            } footer: {
+                if account.transport == .tls {
+                    Text("TLS encrypts call setup and messages between your Mac and the server.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
+
+            Section("Identity") {
+                TextField("Account name", text: $account.label, prompt: Text("Work, Home…"))
+                TextField("Your name", text: $account.displayName, prompt: Text("Shown to people you call"))
+            }
+
+            Section {
+                DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
+                    TextField("Auth username", text: $account.authUsername, prompt: Text("Same as username"))
+                    TextField("Outbound proxy", text: $account.outboundProxy, prompt: Text("Optional, host:port"))
+                    TextField("Voicemail number", text: $account.voicemailNumber, prompt: Text("*97"))
+                    TextField("STUN server", text: $account.stunServer, prompt: Text("Optional, e.g. stun.example.com"))
+                    Toggle("Register with server", isOn: $account.registers)
+                    Picker("Re-register every", selection: $account.registrationInterval) {
+                        Text("1 minute").tag(60)
+                        Text("5 minutes").tag(300)
+                        Text("10 minutes").tag(600)
+                        Text("1 hour").tag(3600)
+                    }
+                    Toggle("Text messaging", isOn: $account.messagingEnabled)
+                    if account.transport == .tls {
+                        Toggle("Allow self-signed certificates", isOn: $account.allowInsecureTLS)
+                    }
+                    Toggle("Accept calls from any address", isOn: $account.acceptCallsFromAnyAddress)
+                        .help("Off by default to block SIP scanners and “ghost” calls.")
+                    if !isNew {
+                        Toggle("Enabled", isOn: $account.isEnabled)
+                    }
+                }
+            }
+
+            Section {
+                HStack {
+                    Spacer()
+                    Button(isNew ? "Add Account" : "Save") { save() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!canSave)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var canSave: Bool {
+        account.isComplete && (!isNew || !password.isEmpty)
+    }
+
+    private func save() {
+        var saved = account
+        saved.username = saved.username.trimmingCharacters(in: .whitespaces)
+        saved.domain = saved.domain.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "sip:", with: "")
+        model.saveAccount(saved, password: password.isEmpty ? nil : password)
+        password = ""
+        onSave(saved)
+    }
+}
+
+// MARK: - Audio
+
+private struct AudioSettings: View {
+    @Environment(PhoneModel.self) private var model
+    @AppStorage(Preferences.inputDevice) private var inputDevice = ""
+    @AppStorage(Preferences.outputDevice) private var outputDevice = ""
+    @AppStorage(Preferences.voiceProcessing) private var voiceProcessing = true
+    @AppStorage(Preferences.ringVolume) private var ringVolume = 0.8
+    @State private var devices = AudioDevices.all()
+    @State private var codecs: [CodecRow] = []
+    private let previewRinger = Ringer()
+
+    struct CodecRow: Identifiable, Equatable {
+        var codec: TrueLineKit.AudioCodec
+        var enabled: Bool
+        var id: String { codec.rawValue }
+    }
+
+    var body: some View {
+        Form {
+            Section("Devices") {
+                Picker("Microphone", selection: $inputDevice) {
+                    Text("System Default").tag("")
+                    ForEach(devices.filter(\.hasInput)) { Text($0.name).tag($0.uid) }
+                }
+                Picker("Speaker", selection: $outputDevice) {
+                    Text("System Default").tag("")
+                    ForEach(devices.filter(\.hasOutput)) { Text($0.name).tag($0.uid) }
+                }
+                Toggle(isOn: $voiceProcessing) {
+                    Text("Echo cancellation & noise reduction")
+                    Text("Apple voice processing. Turn off only for headsets with their own processing.")
+                }
+                LabeledContent("Microphone access") {
+                    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+                    case .authorized: Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .notDetermined: Button("Allow…") { model.requestMicrophoneIfNeeded() }
+                    default:
+                        Button("Open Privacy Settings") {
+                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+                        }
+                    }
+                }
+            }
+
+            Section("Ringtone") {
+                HStack {
+                    Image(systemName: "speaker.fill").foregroundStyle(.secondary)
+                    Slider(value: $ringVolume, in: 0...1)
+                    Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
+                    Button("Play") { previewRinger.preview() }
+                }
+            }
+
+            Section {
+                List {
+                    ForEach($codecs) { $row in
+                        HStack {
+                            Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary)
+                            Toggle(row.codec.displayName, isOn: $row.enabled)
+                                .disabled(row.codec == .opus && !PhoneEngine.isOpusAvailable)
+                        }
+                    }
+                    .onMove { from, to in codecs.move(fromOffsets: from, toOffset: to) }
+                }
+                .frame(height: 96)
+            } header: {
+                Text("Codecs")
+            } footer: {
+                Text("Drag to set preference. Opus gives HD voice; G.711 works with every provider.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear(perform: loadCodecs)
+        .onChange(of: codecs) { saveCodecs() }
+        .onChange(of: inputDevice) { model.applyAudioPreferences() }
+        .onChange(of: outputDevice) { model.applyAudioPreferences() }
+        .onChange(of: voiceProcessing) { model.applyAudioPreferences() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            devices = AudioDevices.all()
+        }
+    }
+
+    private func loadCodecs() {
+        let defaults = UserDefaults.standard
+        let order = (defaults.stringArray(forKey: Preferences.codecOrder) ?? []).compactMap(TrueLineKit.AudioCodec.init(rawValue:))
+        let disabled = Set(defaults.stringArray(forKey: Preferences.disabledCodecs) ?? [])
+        let all = order + TrueLineKit.AudioCodec.allCases.filter { !order.contains($0) }
+        codecs = all.map { CodecRow(codec: $0, enabled: !disabled.contains($0.rawValue)) }
+    }
+
+    private func saveCodecs() {
+        if !codecs.contains(where: \.enabled), let first = codecs.indices.first { codecs[first].enabled = true }
+        UserDefaults.standard.set(codecs.map(\.codec.rawValue), forKey: Preferences.codecOrder)
+        UserDefaults.standard.set(codecs.filter { !$0.enabled }.map(\.codec.rawValue), forKey: Preferences.disabledCodecs)
+        model.applyAudioPreferences()
+    }
+}
+
+// MARK: - General
+
+private struct GeneralSettings: View {
+    @Environment(PhoneModel.self) private var model
+    @AppStorage(Preferences.showMenuBarExtra) private var showMenuBarExtra = true
+    @AppStorage(Preferences.confirmLinkCalls) private var confirmLinkCalls = true
+    @AppStorage(Preferences.messageSounds) private var messageSounds = true
+    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var defaultHandlerMessage: String?
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
+                Toggle("Open TrueLine at login", isOn: $launchAtLogin)
+                    .onChange(of: launchAtLogin) {
+                        do {
+                            if launchAtLogin { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                        } catch {
+                            launchAtLogin = SMAppService.mainApp.status == .enabled
+                        }
+                    }
+                Toggle("Show in menu bar", isOn: $showMenuBarExtra)
+                Toggle("Do Not Disturb", isOn: $model.doNotDisturb)
+            }
+            Section("Calls and Messages") {
+                Toggle("Ask before calling from links", isOn: $confirmLinkCalls)
+                Toggle("Play sounds for messages", isOn: $messageSounds)
+            }
+            Section {
+                LabeledContent("Phone links") {
+                    Button("Make TrueLine the Default") { makeDefaultHandler() }
+                }
+                if let defaultHandlerMessage {
+                    Text(defaultHandlerMessage).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            } footer: {
+                Text("Open tel:, sip: and callto: links on web pages in TrueLine.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func makeDefaultHandler() {
+        let url = Bundle.main.bundleURL
+        Task {
+            var failed = false
+            for scheme in ["tel", "sip", "sips", "callto"] {
+                do { try await NSWorkspace.shared.setDefaultApplication(at: url, toOpenURLsWithScheme: scheme) } catch { failed = true }
+            }
+            defaultHandlerMessage = failed ? "macOS didn't allow the change. Try again from the installed app." : "TrueLine now opens phone links."
+        }
+    }
+}
+
+// MARK: - Advanced
+
+private struct AdvancedSettings: View {
+    @Environment(PhoneModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+    @State private var confirmClear = false
+
+    var body: some View {
+        Form {
+            Section("Troubleshooting") {
+                LabeledContent("SIP log") {
+                    Button("Open SIP Log") { openWindow(id: "sip-log") }
+                }
+                LabeledContent("Network") {
+                    Button("Reconnect All Accounts") { model.networkChanged() }
+                }
+            }
+            Section("Data") {
+                LabeledContent("Data folder") {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Storage.directory]) }
+                }
+                LabeledContent("Call history") {
+                    Button("Clear History…") { confirmClear = true }
+                }
+            }
+            Section("About") {
+                LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")
+                LabeledContent("Engine", value: PhoneEngine.userAgent)
+                LabeledContent("Opus", value: PhoneEngine.isOpusAvailable ? "Available (system)" : "Unavailable")
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog("Clear all call history?", isPresented: $confirmClear) {
+            Button("Clear History", role: .destructive) { model.clearHistory() }
+        }
+    }
+}
