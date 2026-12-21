@@ -21,22 +21,43 @@ A fast, native, lightweight SIP softphone for macOS: audio calls and text messag
 You need Xcode 16 or later (Swift 6 toolchain); TrueLine runs on macOS 14 Sonoma or later.
 
 ```bash
-make app        # builds build/TrueLine.app (ad-hoc signed, hardened runtime)
+make app        # builds build/TrueLine.app (hardened runtime)
 make run        # builds and launches
 make universal  # Apple silicon + Intel
 make test       # engine unit tests + end-to-end call-flow tests
 ```
 
-To distribute it, sign with your Developer ID and notarize:
+Local builds are signed with your Apple Development certificate when your keychain has one (Xcode → Settings → Accounts creates it), and ad-hoc signed otherwise. To pick an identity yourself, set `SIGN_IDENTITY`; `SIGN_IDENTITY=-` forces ad-hoc:
 
 ```bash
 SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" scripts/build-app.sh universal
-xcrun notarytool submit build/TrueLine.app ...   # after zipping
 ```
+
+### Releases
+
+Pushing a version tag builds a universal app on GitHub Actions ([release.yml](.github/workflows/release.yml)), runs the tests, and publishes `TrueLine-<version>.zip` with a SHA-256 checksum as a GitHub release:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The tag sets the app version (`v1.2.3` → 1.2.3) and the workflow run number becomes the build number. A tag with a suffix, such as `v1.1.0-beta.1`, is published as a pre-release.
+
+Without signing secrets, the release is ad-hoc signed and macOS asks people to approve it on first launch. To ship a signed, notarized app, add these repository secrets:
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12` | Your "Developer ID Application" certificate and key exported as .p12, base64-encoded (`base64 -i cert.p12 \| pbcopy`) |
+| `MACOS_CERTIFICATE_PASSWORD` | The .p12 export password |
+| `APPLE_ID` | The Apple ID email used for notarization |
+| `APPLE_APP_PASSWORD` | An app-specific password for that Apple ID |
+
+The team ID that notarization needs is read from the certificate.
 
 You can open `Package.swift` in Xcode to edit and debug. Launch the bundled app (`make run`) when you need microphone, Contacts or notification permissions, because macOS grants those to app bundles.
 
-> Each ad-hoc-signed rebuild looks like a new app to macOS privacy controls, so you'll be asked for microphone access again after rebuilding. Signing with a stable Developer ID identity avoids that.
+> An ad-hoc-signed rebuild looks like a new app to macOS privacy controls, so you'll be asked for microphone access again after each one. Builds signed with your Apple Development certificate keep their permissions.
 
 ## Try it without a provider
 

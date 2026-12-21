@@ -1,6 +1,6 @@
 .PHONY: app universal run test demo clean
 
-app:        ## Build build/TrueLine.app for this Mac
+app:        ## Build build/TrueLine.app for this Mac (Apple Development signed if available)
 	scripts/build-app.sh
 
 universal:  ## Build a universal (Apple silicon + Intel) app

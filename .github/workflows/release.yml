@@ -1,0 +1,190 @@
+# Builds a universal TrueLine.app and publishes it as a GitHub release
+# whenever a version tag is pushed:
+#
+#   git tag v1.0.0 && git push origin v1.0.0
+#
+# Tags with a suffix (v1.1.0-beta.1) are published as pre-releases.
+#
+# Signing and notarization are optional. Without the secrets below the app
+# is ad-hoc signed, and people who download it must approve it in
+# System Settings > Privacy & Security before it opens.
+#
+#   MACOS_CERTIFICATE_P12       base64 of a "Developer ID Application" .p12
+#   MACOS_CERTIFICATE_PASSWORD  password of that .p12
+#   APPLE_ID                    Apple ID email used for notarization
+#   APPLE_APP_PASSWORD          app-specific password for that Apple ID
+#
+# The team ID for notarization is read from the certificate.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+      HAS_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+
+      - name: Read version from tag
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          VERSION="${TAG#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' is not a version tag like v1.2.3 or v1.2.3-beta.1"
+            exit 1
+          fi
+          if [[ "$VERSION" == *-* ]]; then PRERELEASE=true; else PRERELEASE=false; fi
+          {
+            echo "VERSION=$VERSION"
+            echo "MARKETING_VERSION=${VERSION%%-*}"
+            echo "BUILD_NUMBER=$GITHUB_RUN_NUMBER"
+            echo "PRERELEASE=$PRERELEASE"
+          } >> "$GITHUB_ENV"
+          echo "Releasing TrueLine $VERSION (build $GITHUB_RUN_NUMBER, pre-release: $PRERELEASE)"
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Run tests
+        run: swift test
+
+      - name: Import signing certificate
+        if: env.HAS_SIGNING == 'true'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          CERT="$RUNNER_TEMP/certificate.p12"
+
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$CERT"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERT" -k "$KEYCHAIN" -f pkcs12 \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" \
+            $(security list-keychains -d user | tr -d '"')
+          rm -f "$CERT"
+
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" \
+            | awk '/Developer ID Application/ { print $2; exit }')"
+          if [[ -z "$IDENTITY" ]]; then
+            echo "::error::No 'Developer ID Application' identity found in MACOS_CERTIFICATE_P12"
+            exit 1
+          fi
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
+          # Notarization needs the team ID, which is the certificate's OU field.
+          TEAM_ID="$(security find-certificate -c "Developer ID Application" -p "$KEYCHAIN" \
+            | /usr/bin/openssl x509 -noout -subject \
+            | sed -nE 's/.*OU ?= ?([A-Z0-9]{10}).*/\1/p')"
+          if [[ -z "$TEAM_ID" ]]; then
+            echo "::error::Could not read the team ID from the certificate in MACOS_CERTIFICATE_P12"
+            exit 1
+          fi
+          echo "Signing for team $TEAM_ID"
+          echo "APPLE_TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
+
+      - name: Build universal app
+        run: scripts/build-app.sh universal
+
+      - name: Verify app
+        run: |
+          APP=build/TrueLine.app
+          ARCHS="$(lipo -archs "$APP/Contents/MacOS/TrueLine")"
+          echo "Architectures: $ARCHS"
+          [[ "$ARCHS" == *arm64* && "$ARCHS" == *x86_64* ]] || { echo "::error::Not a universal binary"; exit 1; }
+          SHORT="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
+          [[ "$SHORT" == "$MARKETING_VERSION" ]] || { echo "::error::Info.plist version is $SHORT, expected $MARKETING_VERSION"; exit 1; }
+          codesign --verify --strict --deep --verbose=2 "$APP"
+          codesign --display --verbose=2 "$APP" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier|Runtime|Timestamp)' || true
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          ZIP="dist/TrueLine-$VERSION.zip"
+          ditto -c -k --sequesterRsrc --keepParent build/TrueLine.app "$ZIP"
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+
+      - name: Notarize
+        if: env.HAS_SIGNING == 'true' && env.HAS_NOTARY == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          AUTH=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
+          RESULT="$(xcrun notarytool submit "$ZIP" "${AUTH[@]}" --wait --timeout 30m --output-format json)" || true
+          echo "$RESULT"
+          STATUS="$(jq -r '.status // empty' <<< "$RESULT" 2>/dev/null || true)"
+          if [[ "$STATUS" != "Accepted" ]]; then
+            ID="$(jq -r '.id // empty' <<< "$RESULT" 2>/dev/null || true)"
+            if [[ -n "$ID" ]]; then xcrun notarytool log "$ID" "${AUTH[@]}" || true; fi
+            echo "::error::Notarization did not succeed (status: ${STATUS:-unknown})"
+            exit 1
+          fi
+
+          xcrun stapler staple build/TrueLine.app
+          xcrun stapler validate build/TrueLine.app
+          spctl --assess --type execute --verbose=2 build/TrueLine.app
+
+          # Re-zip so the download carries the stapled ticket.
+          rm -f "$ZIP"
+          ditto -c -k --sequesterRsrc --keepParent build/TrueLine.app "$ZIP"
+          echo "NOTARIZED=true" >> "$GITHUB_ENV"
+
+      - name: Write checksums
+        run: |
+          cd dist
+          shasum -a 256 *.zip | tee SHA256SUMS.txt
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG exists; replacing its files."
+            gh release upload "$TAG" dist/* --clobber
+            exit 0
+          fi
+
+          NOTES="Requires macOS 14 or later. Universal app for Apple silicon and Intel Macs."
+          if [[ "${NOTARIZED:-false}" != "true" ]]; then
+            NOTES="$NOTES
+
+          > **Not notarized.** macOS will block the first launch. Open TrueLine once, then choose **Open Anyway** in System Settings > Privacy & Security. If macOS says the app is damaged, run \`xattr -dr com.apple.quarantine /Applications/TrueLine.app\`."
+          fi
+
+          FLAGS=(--title "TrueLine $VERSION" --notes "$NOTES" --generate-notes --verify-tag)
+          if [[ "$PRERELEASE" == "true" ]]; then FLAGS+=(--prerelease); fi
+          gh release create "$TAG" dist/* "${FLAGS[@]}"
+
+      - name: Remove signing keychain
+        if: always() && env.HAS_SIGNING == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
