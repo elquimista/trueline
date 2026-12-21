@@ -39,6 +39,10 @@ if [[ -z "${BUILD_NUMBER:-}" ]]; then
   BUILD_NUMBER="$(git rev-list --count HEAD 2>/dev/null || true)"
 fi
 
+if pgrep -qf "$PWD/$APP/Contents/MacOS/TrueLine" 2>/dev/null; then
+  echo "warning: TrueLine is running from $APP. Quit and reopen it to use this build." >&2
+fi
+
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/TrueLine"

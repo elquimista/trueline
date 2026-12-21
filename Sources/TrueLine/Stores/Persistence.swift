@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Security
 import TrueLineKit
 
@@ -33,47 +34,104 @@ enum Storage {
 
 // MARK: - Keychain
 
+/// SIP passwords live in the login keychain. An item there trusts only the build
+/// that created it (by its code signature), and any other build makes macOS ask
+/// for the keychain password. So passwords are read at most once per launch, and
+/// a build reading a password saved under a different signature saves it again,
+/// which leaves one prompt per signing change rather than one per launch. Builds
+/// signed with the same certificate share a designated requirement and never ask.
+@MainActor
 enum Keychain {
     private static let service = "app.trueline.sip-account"
+    private static let ownersKey = "keychainOwners"
+    private static let log = Logger(subsystem: "app.trueline.mac", category: "keychain")
+
+    /// Passwords already read or written by this launch.
+    private static var cache: [UUID: String] = [:]
+
+    /// This build's designated requirement: stable across rebuilds signed with one
+    /// certificate, a per-build code hash for ad-hoc builds.
+    private static let currentOwner: String? = {
+        var code: SecCode?
+        var staticCode: SecStaticCode?
+        var requirement: SecRequirement?
+        var text: CFString?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+              SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess, let requirement,
+              SecRequirementCopyString(requirement, [], &text) == errSecSuccess, let text
+        else { return nil }
+        return text as String
+    }()
 
     static func password(for account: UUID) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account.uuidString,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+        if let cached = cache[account] { return cached }
+        var query = baseQuery(account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+              let data = result as? Data,
+              let password = String(data: data, encoding: .utf8) else { return nil }
+        cache[account] = password
+        if let currentOwner, owners[account.uuidString] != currentOwner {
+            log.notice("Re-saving SIP password under this build's signature")
+            write(password, for: account)
+        }
+        return password
     }
 
     static func setPassword(_ password: String, for account: UUID) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account.uuidString,
-        ]
-        let data = Data(password.utf8)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            var add = query
-            add[kSecValueData as String] = data
-            add[kSecAttrLabel as String] = "TrueLine SIP account"
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            SecItemAdd(add as CFDictionary, nil)
-        }
+        cache[account] = password
+        write(password, for: account)
     }
 
     static func deletePassword(for account: UUID) {
-        let query: [String: Any] = [
+        cache[account] = nil
+        SecItemDelete(baseQuery(account) as CFDictionary)
+        var owners = owners
+        owners[account.uuidString] = nil
+        UserDefaults.standard.set(owners, forKey: ownersKey)
+    }
+
+    /// Replaces the item rather than updating it, so the new item's access list
+    /// trusts the build that wrote it.
+    private static func write(_ password: String, for account: UUID) {
+        let query = baseQuery(account)
+        let data = Data(password.utf8)
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrLabel as String] = "TrueLine SIP account"
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        let status = SecItemAdd(add as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            // The old item could not be removed: keep the password current at least.
+            let updated = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            log.error("Could not replace keychain item; updated it in place (\(updated))")
+            return
+        }
+        guard status == errSecSuccess else {
+            log.error("Saving SIP password failed: \(status)")
+            return
+        }
+        if let currentOwner {
+            var owners = owners
+            owners[account.uuidString] = currentOwner
+            UserDefaults.standard.set(owners, forKey: ownersKey)
+        }
+    }
+
+    private static var owners: [String: String] {
+        UserDefaults.standard.dictionary(forKey: ownersKey) as? [String: String] ?? [:]
+    }
+
+    private static func baseQuery(_ account: UUID) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account.uuidString,
         ]
-        SecItemDelete(query as CFDictionary)
     }
 }
 
