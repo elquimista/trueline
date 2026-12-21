@@ -44,16 +44,24 @@ git push origin v1.0.0
 
 The tag sets the app version (`v1.2.3` → 1.2.3), and the number of commits becomes the build number. Local builds follow the same rule, taking the version from the latest tag, so a local build and a release of the same commit match. A tag with a suffix, such as `v1.1.0-beta.1`, is published as a pre-release.
 
-Without signing secrets, the release is ad-hoc signed and macOS asks people to approve it on first launch. To ship a signed, notarized app, add these repository secrets:
+How a release is signed depends on the certificate in the repository's secrets:
+
+| Certificate | Permissions and keychain access carry over between versions | Opens on other Macs without asking |
+| --- | --- | --- |
+| None (ad-hoc) | No | No |
+| Apple Development | Yes | No |
+| Developer ID Application, notarized | Yes | Yes |
+
+The secrets (the last two are only for notarizing a Developer ID build):
 
 | Secret | Value |
 | --- | --- |
-| `MACOS_CERTIFICATE_P12` | Your "Developer ID Application" certificate and key exported as .p12, base64-encoded (`base64 -i cert.p12 \| pbcopy`) |
+| `MACOS_CERTIFICATE_P12` | Your "Developer ID Application" or "Apple Development" certificate and key exported as .p12, base64-encoded (`base64 -i cert.p12 \| pbcopy`) |
 | `MACOS_CERTIFICATE_PASSWORD` | The .p12 export password |
 | `APPLE_ID` | The Apple ID email used for notarization |
 | `APPLE_APP_PASSWORD` | An app-specific password for that Apple ID |
 
-The team ID that notarization needs is read from the certificate.
+The team ID that notarization needs is read from the certificate. An Apple Development certificate is named after your Apple ID email, which anyone who downloads the app can read from its signature.
 
 You can open `Package.swift` in Xcode to edit and debug. Launch the bundled app (`make run`) when you need microphone, Contacts or notification permissions, because macOS grants those to app bundles.
 

@@ -5,16 +5,21 @@
 #
 # Tags with a suffix (v1.1.0-beta.1) are published as pre-releases.
 #
-# Signing and notarization are optional. Without the secrets below the app
-# is ad-hoc signed, and people who download it must approve it in
-# System Settings > Privacy & Security before it opens.
+# Signing: with these secrets the app is signed with the certificate in the
+# .p12, so the keychain and the microphone permission recognise every version
+# as the same app. Without them it is ad-hoc signed and they ask again.
 #
-#   MACOS_CERTIFICATE_P12       base64 of a "Developer ID Application" .p12
+#   MACOS_CERTIFICATE_P12       base64 of an exported .p12: a "Developer ID
+#                               Application" or "Apple Development" certificate
+#                               with its key (Developer ID wins if both are in it)
 #   MACOS_CERTIFICATE_PASSWORD  password of that .p12
+#
+# Notarization: only Developer ID builds can be notarized, which is what lets
+# other Macs open the app without asking. It needs these as well; the team ID is
+# read from the certificate.
+#
 #   APPLE_ID                    Apple ID email used for notarization
 #   APPLE_APP_PASSWORD          app-specific password for that Apple ID
-#
-# The team ID for notarization is read from the certificate.
 
 name: Release
 
@@ -95,24 +100,46 @@ jobs:
             $(security list-keychains -d user | tr -d '"')
           rm -f "$CERT"
 
-          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" \
-            | awk '/Developer ID Application/ { print $2; exit }')"
+          # Apple's intermediates for the two kinds of certificate: codesign needs
+          # the chain, and a runner may not have them.
+          for CA in AppleWWDRCAG3 DeveloperIDG2CA; do
+            if curl -fsSL --retry 3 "https://www.apple.com/certificateauthority/$CA.cer" -o "$RUNNER_TEMP/$CA.cer"; then
+              security import "$RUNNER_TEMP/$CA.cer" -k "$KEYCHAIN" > /dev/null 2>&1 || true
+            else
+              echo "::warning::Could not download Apple's $CA intermediate certificate"
+            fi
+          done
+
+          for KIND in "Developer ID Application" "Apple Development"; do
+            IDENTITY="$(security find-identity -p codesigning "$KEYCHAIN" \
+              | awk -v kind="\"$KIND: " 'index($0, kind) && !found { print $2; found = 1 }')"
+            if [[ -n "$IDENTITY" ]]; then break; fi
+          done
           if [[ -z "$IDENTITY" ]]; then
-            echo "::error::No 'Developer ID Application' identity found in MACOS_CERTIFICATE_P12"
+            echo "::error::MACOS_CERTIFICATE_P12 was imported, but holds no Developer ID Application or Apple Development certificate with its private key"
             exit 1
           fi
-          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
-          # Notarization needs the team ID, which is the certificate's OU field.
-          TEAM_ID="$(security find-certificate -c "Developer ID Application" -p "$KEYCHAIN" \
-            | /usr/bin/openssl x509 -noout -subject \
-            | sed -nE 's/.*OU ?= ?([A-Z0-9]{10}).*/\1/p')"
+          SUBJECT="$(security find-certificate -c "$KIND" -p "$KEYCHAIN" | /usr/bin/openssl x509 -noout -subject)"
+          # Apple Development certificates are named after an email address: keep it out of the log.
+          EMAIL="$(grep -oE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+' <<< "$SUBJECT" | head -1 || true)"
+          if [[ -n "$EMAIL" ]]; then echo "::add-mask::$EMAIL"; fi
+          # The team ID is the certificate's OU field.
+          TEAM_ID="$(sed -nE 's/.*OU ?= ?([A-Z0-9]{10}).*/\1/p' <<< "$SUBJECT")"
           if [[ -z "$TEAM_ID" ]]; then
             echo "::error::Could not read the team ID from the certificate in MACOS_CERTIFICATE_P12"
             exit 1
           fi
-          echo "Signing for team $TEAM_ID"
-          echo "APPLE_TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
+
+          echo "Signing with the $KIND certificate of team $TEAM_ID"
+          if [[ "$KIND" != "Developer ID Application" ]]; then
+            echo "::notice::Signed with $KIND, so not notarized: other Macs will ask before opening the app."
+          fi
+          {
+            echo "SIGN_IDENTITY=$IDENTITY"
+            echo "SIGN_KIND=$KIND"
+            echo "APPLE_TEAM_ID=$TEAM_ID"
+          } >> "$GITHUB_ENV"
 
       - name: Build universal app
         run: scripts/build-app.sh universal
@@ -126,7 +153,14 @@ jobs:
           SHORT="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
           [[ "$SHORT" == "$MARKETING_VERSION" ]] || { echo "::error::Info.plist version is $SHORT, expected $MARKETING_VERSION"; exit 1; }
           codesign --verify --strict --deep --verbose=2 "$APP"
-          codesign --display --verbose=2 "$APP" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier|Runtime|Timestamp)' || true
+          SIGNATURE="$(codesign --display --verbose=2 "$APP" 2>&1)"
+          grep -E '^(Identifier|Authority|TeamIdentifier|Runtime|Timestamp|Signature)' <<< "$SIGNATURE" || true
+          if [[ -n "${SIGN_KIND:-}" ]]; then
+            grep -q "^Authority=$SIGN_KIND: " <<< "$SIGNATURE" \
+              && grep -qx "TeamIdentifier=$APPLE_TEAM_ID" <<< "$SIGNATURE" \
+              && grep -q '^Timestamp=' <<< "$SIGNATURE" \
+              || { echo "::error::The app isn't signed with the team's $SIGN_KIND certificate and a secure timestamp"; exit 1; }
+          fi
 
       - name: Package
         run: |
@@ -136,7 +170,7 @@ jobs:
           echo "ZIP=$ZIP" >> "$GITHUB_ENV"
 
       - name: Notarize
-        if: env.HAS_SIGNING == 'true' && env.HAS_NOTARY == 'true'
+        if: env.SIGN_KIND == 'Developer ID Application' && env.HAS_NOTARY == 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
