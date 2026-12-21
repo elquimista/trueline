@@ -10,8 +10,8 @@
 #
 # Optional environment:
 #   SIGN_IDENTITY      codesigning identity (name or SHA-1), or - for ad-hoc
-#   MARKETING_VERSION  sets CFBundleShortVersionString, e.g. 1.2.0
-#   BUILD_NUMBER       sets CFBundleVersion, e.g. 42
+#   MARKETING_VERSION  CFBundleShortVersionString; default: latest v* tag
+#   BUILD_NUMBER       CFBundleVersion; default: number of commits in HEAD
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,6 +24,19 @@ if [[ "$MODE" == "universal" ]]; then
 else
   swift build -c release
   BIN=".build/release/TrueLine"
+fi
+
+# Version: the latest v* tag reachable from HEAD (v1.2.3 → 1.2.3), and the
+# number of commits as the build number, unless the caller sets them.
+if [[ -z "${MARKETING_VERSION:-}" ]]; then
+  LATEST_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
+  if [[ -n "$LATEST_TAG" ]]; then
+    MARKETING_VERSION="${LATEST_TAG#v}"
+    MARKETING_VERSION="${MARKETING_VERSION%%-*}"
+  fi
+fi
+if [[ -z "${BUILD_NUMBER:-}" ]]; then
+  BUILD_NUMBER="$(git rev-list --count HEAD 2>/dev/null || true)"
 fi
 
 rm -rf "$APP"
@@ -62,4 +75,6 @@ codesign --force --options runtime "$TIMESTAMP" \
   --sign "$IDENTITY" "$APP"
 
 SIGNER="$(codesign -dvv "$APP" 2>&1 | sed -n '1,/^Authority=/s/^Authority=//p' || true)"
-echo "Built $APP ($(du -sh "$APP" | cut -f1)), signed by: ${SIGNER:-ad-hoc}"
+SHOWN_VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")"
+SHOWN_BUILD="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")"
+echo "Built $APP $SHOWN_VERSION ($SHOWN_BUILD), $(du -sh "$APP" | cut -f1), signed by: ${SIGNER:-ad-hoc}"

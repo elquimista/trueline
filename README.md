@@ -42,7 +42,7 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-The tag sets the app version (`v1.2.3` → 1.2.3) and the workflow run number becomes the build number. A tag with a suffix, such as `v1.1.0-beta.1`, is published as a pre-release.
+The tag sets the app version (`v1.2.3` → 1.2.3), and the number of commits becomes the build number. Local builds follow the same rule, taking the version from the latest tag, so a local build and a release of the same commit match. A tag with a suffix, such as `v1.1.0-beta.1`, is published as a pre-release.
 
 Without signing secrets, the release is ad-hoc signed and macOS asks people to approve it on first launch. To ship a signed, notarized app, add these repository secrets:
 
