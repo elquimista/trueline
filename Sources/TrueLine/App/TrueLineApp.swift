@@ -31,7 +31,7 @@ struct TrueLineApp: App {
             MenuBarView()
                 .environment(model)
         } label: {
-            Image(systemName: model.menuBarSymbol)
+            Image(nsImage: model.menuBarIcon.image)
         }
         .menuBarExtraStyle(.window)
     }

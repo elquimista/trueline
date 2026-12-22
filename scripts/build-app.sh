@@ -65,9 +65,9 @@ if [[ "$MODE" == "dev" ]]; then
   # tel: and sip: links stay with the real app.
   /usr/libexec/PlistBuddy -c "Set :CFBundleName TrueLine Dev" -c "Set :CFBundleDisplayName TrueLine Dev" \
     -c "Set :CFBundleIdentifier app.trueline.mac.dev" -c "Delete :CFBundleURLTypes" "$APP/Contents/Info.plist"
-  if [[ scripts/make-icon.swift -nt "$ICON" ]]; then swift scripts/make-icon.swift --dev "$ICON"; fi
+  if [[ scripts/make-icon.swift -nt "$ICON" ]]; then swift -O scripts/make-icon.swift --dev "$ICON"; fi
 elif [[ ! -f "$ICON" ]]; then
-  swift scripts/make-icon.swift "$ICON"
+  swift -O scripts/make-icon.swift "$ICON"
 fi
 cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"
 

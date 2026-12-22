@@ -661,10 +661,10 @@ final class PhoneModel {
         return ("phone.connection.fill", .orange, "Connecting…")
     }
 
-    var menuBarSymbol: String {
-        if hasActiveCall { return "phone.connection.fill" }
-        if !incomingCalls.isEmpty { return "phone.bubble.fill" }
-        if doNotDisturb { return "moon.fill" }
-        return isAnyAccountOnline ? "phone.fill" : "phone"
+    var menuBarIcon: MenuBarIcon {
+        if hasActiveCall { return .inCall }
+        if !incomingCalls.isEmpty { return .incomingCall }
+        if doNotDisturb { return .doNotDisturb }
+        return isAnyAccountOnline ? .online : .offline
     }
 }
