@@ -177,6 +177,12 @@ final class PhoneModel {
         updateStatsTimer()
     }
 
+    /// Whether the user can see the main window right now. Being open isn't enough: the app may be in
+    /// the background, its window closed, minimized or covered, or the screen locked.
+    private var isMainWindowVisible: Bool {
+        NSApp.isActive && mainWindow?.occlusionState.contains(.visible) == true
+    }
+
     func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
         if let window = mainWindow {
@@ -481,8 +487,9 @@ final class PhoneModel {
 
     var missedCount: Int { history.filter { $0.isMissed && !$0.seen }.count }
 
-    func markMissedSeen() {
-        guard history.contains(where: { $0.isMissed && !$0.seen }) else { return }
+    /// Marking missed calls seen also removes their notifications, so only do it once they have been seen.
+    func markMissedSeenIfViewing() {
+        guard isMainWindowVisible, section == .recents, missedCount > 0 else { return }
         for i in history.indices where !history[i].seen { history[i].seen = true }
         Storage.save(history, to: "history.json")
         NotificationManager.shared.clearMissedCalls()
@@ -552,11 +559,9 @@ final class PhoneModel {
         sendMessage(message.text, to: message.peer, accountID: message.accountID)
     }
 
-    /// Whether the user can see this conversation right now. Being open isn't enough: the app may be
-    /// in the background, its window closed, minimized or covered, or the screen locked.
+    /// Whether the user can see this conversation right now.
     func isViewing(_ key: String) -> Bool {
-        NSApp.isActive && mainWindow?.occlusionState.contains(.visible) == true
-            && section == .messages && selectedConversation == key
+        isMainWindowVisible && section == .messages && selectedConversation == key
     }
 
     /// Marking a conversation read also removes its notifications, so only do it once it has been seen.

@@ -62,8 +62,8 @@ struct RecentsView: View {
                 }
             }
         }
-        .onAppear { model.markMissedSeen() }
-        .onChange(of: model.missedCount) { if NSApp.isActive { model.markMissedSeen() } }
+        .onAppearOrReturn { model.markMissedSeenIfViewing() }
+        .onChange(of: model.missedCount) { model.markMissedSeenIfViewing() }
     }
 
     private var records: [CallRecord] {

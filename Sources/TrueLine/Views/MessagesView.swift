@@ -200,14 +200,7 @@ private struct ThreadView: View {
                 model.sendMessage(text, to: peer, accountID: accountID)
             }
         }
-        .onAppear { model.markReadIfViewing(key) }
-        // Texts that arrived while the user was elsewhere are read when they come back to them.
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            model.markReadIfViewing(key)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in
-            model.markReadIfViewing(key)
-        }
+        .onAppearOrReturn { model.markReadIfViewing(key) }
     }
 
     private func subtitle(peer: String, accountID: UUID?) -> String {

@@ -274,3 +274,13 @@ struct LevelMeter: View {
         .accessibilityHidden(true)
     }
 }
+
+extension View {
+    /// Runs when the view appears and whenever the user may have come back to it, because the app
+    /// became active or a window was uncovered or restored.
+    func onAppearOrReturn(perform action: @escaping () -> Void) -> some View {
+        onAppear(perform: action)
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in action() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in action() }
+    }
+}
