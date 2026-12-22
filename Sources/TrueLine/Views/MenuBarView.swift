@@ -62,11 +62,12 @@ struct MenuBarView: View {
                 }
             }
 
-            let recents = Array(model.history.prefix(5))
+            let recents = Array(CallGroup.groups(Array(model.history.prefix(50))).prefix(5))
             if !recents.isEmpty {
                 Divider()
                 Text("Recents").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                ForEach(recents) { record in
+                ForEach(recents) { group in
+                    let record = group.latest
                     Button {
                         model.call(record.remoteUser, from: record.accountID)
                     } label: {
@@ -75,7 +76,7 @@ struct MenuBarView: View {
                                 .font(.system(size: 10))
                                 .foregroundStyle(record.isMissed ? Color.callRed : .secondary)
                                 .frame(width: 14)
-                            Text(model.displayName(for: record.remoteUser, name: record.remoteName))
+                            Text(group.title(model.displayName(for: record.remoteUser, name: record.remoteName)))
                                 .foregroundStyle(record.isMissed ? Color.callRed : .primary)
                                 .lineLimit(1)
                             Spacer()

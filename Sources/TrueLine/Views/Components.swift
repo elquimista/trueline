@@ -218,6 +218,22 @@ enum Format {
         return date.formatted(date: .numeric, time: .omitted)
     }
 
+    /// "Today 9:41 AM", for the times in a conversation.
+    static func dayAndTime(_ date: Date, now: Date = Date()) -> String {
+        let calendar = Calendar.current
+        let time = date.formatted(date: .omitted, time: .shortened)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? .max
+        switch days {
+        case 0: return "Today \(time)"
+        case 1: return "Yesterday \(time)"
+        case 2..<7: return "\(date.formatted(.dateTime.weekday(.wide))) \(time)"
+        default:
+            let sameYear = calendar.isDate(date, equalTo: now, toGranularity: .year)
+            let day = Date.FormatStyle.dateTime.month(.abbreviated).day()
+            return "\(date.formatted(sameYear ? day : day.year())) at \(time)"
+        }
+    }
+
     static func dayHeader(_ date: Date) -> String {
         let calendar = Calendar.current
         if calendar.isDateInToday(date) { return "Today" }

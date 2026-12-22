@@ -38,11 +38,23 @@ final class PhoneModel {
     var section: Section = Section(rawValue: UserDefaults.standard.string(forKey: "lastSection") ?? "") ?? .keypad {
         didSet { UserDefaults.standard.set(section.rawValue, forKey: "lastSection") }
     }
-    var selectedConversation: String?
+    var selectedConversation: String? {
+        didSet { if selectedConversation != oldValue { keptUnread = nil } }
+    }
+    /// The open conversation was marked as unread, so looking at it doesn't count until it's opened again.
+    private var keptUnread: String?
     var dialText = ""
     var dialFocusToken = 0
     var composingNewMessage = false
-    var newMessageRecipient = ""
+    var newMessageRecipient: String {
+        get { drafts.recipient }
+        set { drafts.recipient = newValue }
+    }
+    /// What has been typed but not sent.
+    var drafts = Drafts() {
+        didSet { if drafts != oldValue { saveDraftsSoon() } }
+    }
+    private var draftsSave: DispatchWorkItem?
 
     // MARK: Accounts
 
@@ -60,6 +72,8 @@ final class PhoneModel {
     }
     private(set) var history: [CallRecord] = []
     private(set) var messages: [ChatMessage] = []
+    /// Messages written while offline, which go out once that changes.
+    private(set) var waitingMessages = Set<UUID>()
     private(set) var quality: [UUID: CallQuality] = [:]
     private(set) var inputLevel: Float = 0
     /// The microphone is open for a level test in Settings.
@@ -109,6 +123,7 @@ final class PhoneModel {
         for i in messages.indices where messages[i].status == .sending {
             messages[i].status = .failed("Not sent")
         }
+        drafts = Storage.load(Drafts.self, from: "drafts.json") ?? Drafts()
         defaultAccountID = UserDefaults.standard.string(forKey: Preferences.defaultAccount).flatMap(UUID.init(uuidString:))
         if defaultAccountID == nil || !accounts.contains(where: { $0.id == defaultAccountID }) {
             defaultAccountID = accounts.first?.id
@@ -120,6 +135,7 @@ final class PhoneModel {
 
     /// Unregisters every account; calls `completion` when done (or after a short timeout).
     func shutdown(completion: @escaping () -> Void) {
+        saveDrafts()
         let group = DispatchGroup()
         for agent in agents.values {
             group.enter()
@@ -218,6 +234,7 @@ final class PhoneModel {
     }
 
     func deleteAccount(_ id: UUID) {
+        markNotSent(withdrawMessages(from: id))
         agents.removeValue(forKey: id)?.stop()
         accounts.removeAll { $0.id == id }
         registration[id] = nil
@@ -235,9 +252,11 @@ final class PhoneModel {
     }
 
     private func startAgent(for account: AccountConfiguration) {
+        let unsent = withdrawMessages(from: account.id)
         agents.removeValue(forKey: account.id)?.stop()
         guard account.isEnabled, account.isComplete else {
             registration[account.id] = .disabled
+            markNotSent(unsent)
             return
         }
         registration[account.id] = .connecting
@@ -247,6 +266,7 @@ final class PhoneModel {
         }
         agents[account.id] = agent
         agent.start()
+        for message in messages where unsent.contains(message.id) { submit(message, to: agent) }
     }
 
     private func agent(for call: CallInfo) -> SIPAgent? { agents[call.accountID] }
@@ -482,6 +502,33 @@ final class PhoneModel {
         return front
     }
 
+    /// Calls the number in a tel:, sip:, sips: or callto: link, after asking unless that's turned off.
+    func openPhoneLink(_ link: String, from accountID: UUID? = nil) {
+        var target = link
+        for prefix in ["callto://", "callto:", "tel://", "tel:", MessageText.phoneScheme + ":"] where target.lowercased().hasPrefix(prefix) {
+            target = String(target.dropFirst(prefix.count))
+            break
+        }
+        if target.lowercased().hasPrefix("sip://") { target = "sip:" + target.dropFirst(6) }
+        target = target.removingPercentEncoding ?? target
+        // Drop tel: parameters such as ;phone-context.
+        if !target.lowercased().hasPrefix("sip") , let semi = target.firstIndex(of: ";") { target = String(target[..<semi]) }
+        guard !target.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+
+        let display = displayName(for: target.replacingOccurrences(of: "sip:", with: ""), name: nil)
+        if UserDefaults.standard.bool(forKey: Preferences.confirmLinkCalls) {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "Call \(display)?"
+            alert.informativeText = target
+            alert.addButton(withTitle: "Call")
+            alert.addButton(withTitle: "Cancel")
+            alert.icon = NSImage(systemSymbolName: "phone.fill", accessibilityDescription: nil)
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        call(target, from: accountID)
+    }
+
     private func holdActiveCalls(except id: UUID?) {
         for call in calls where call.id != id && call.phase == .active && !call.isOnHold {
             agent(for: call)?.setHold(call.id, true)
@@ -539,10 +586,12 @@ final class PhoneModel {
                     if let name = message.peerName { existing.peerName = name }
                 }
                 if !message.isOutgoing && !message.isRead { existing.unreadCount += 1 }
+                if !message.isOutgoing { existing.hasReceived = true }
                 map[key] = existing
             } else {
                 map[key] = Conversation(id: key, accountID: message.accountID, peer: message.peer, peerName: message.peerName,
-                                        lastMessage: message, unreadCount: !message.isOutgoing && !message.isRead ? 1 : 0)
+                                        lastMessage: message, unreadCount: !message.isOutgoing && !message.isRead ? 1 : 0,
+                                        hasReceived: !message.isOutgoing)
             }
         }
         return map.values.sorted { $0.lastMessage.date > $1.lastMessage.date }
@@ -554,26 +603,75 @@ final class PhoneModel {
 
     var unreadCount: Int { messages.filter { !$0.isOutgoing && !$0.isRead }.count }
 
-    func sendMessage(_ text: String, to peer: String, accountID: UUID? = nil) {
+    /// Whether the message was accepted. How it goes from there shows in its status.
+    @discardableResult
+    func sendMessage(_ text: String, to peer: String, accountID: UUID? = nil) -> Bool {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let recipient = PhoneNumber.dialString(peer)
-        guard !body.isEmpty, !recipient.isEmpty else { return }
+        guard !body.isEmpty, !recipient.isEmpty else { return false }
         guard let account = account(accountID) ?? messagingAccounts.first, let agent = agents[account.id] else {
             alert = AppAlert(title: "Can't send message", message: "Add a SIP account with messaging turned on in Settings.")
-            return
+            return false
         }
         let message = ChatMessage(id: UUID(), accountID: account.id, peer: recipient,
                                   peerName: contacts.name(for: recipient), text: body, date: Date(), isOutgoing: true,
                                   status: .sending, isRead: true)
         messages.append(message)
-        pendingMessages[agent.sendMessage(to: recipient, text: body)] = message.id
+        submit(message, to: agent)
         selectedConversation = message.conversationKey
         Storage.save(messages, to: "messages.json")
+        markRead(message.conversationKey) // Whoever answers has read it.
+        return true
+    }
+
+    private func submit(_ message: ChatMessage, to agent: SIPAgent) {
+        pendingMessages[agent.sendMessage(to: message.peer, text: message.text)] = message.id
     }
 
     func retry(_ message: ChatMessage) {
+        guard sendMessage(message.text, to: message.peer, accountID: message.accountID) else { return }
         messages.removeAll { $0.id == message.id }
-        sendMessage(message.text, to: message.peer, accountID: message.accountID)
+        Storage.save(messages, to: "messages.json")
+    }
+
+    /// Takes back a message that is still waiting to be sent, to be edited or thrown away.
+    func takeBack(_ message: ChatMessage) {
+        guard withdrawMessages(from: message.accountID, where: { $0 == message.id }).contains(message.id) else { return }
+        messages.removeAll { $0.id == message.id }
+        // If it was the only one, there's no conversation left to edit it in.
+        if !messages.contains(where: { $0.conversationKey == message.conversationKey }) { startConversation(with: message.peer) }
+        let key = composingNewMessage ? Drafts.newMessage : selectedConversation ?? message.conversationKey
+        if drafts[key].isEmpty { drafts[key] = message.text }
+        Storage.save(messages, to: "messages.json")
+    }
+
+    /// Takes back an account's messages that are still waiting to be sent, and returns which ones were.
+    private func withdrawMessages(from accountID: UUID, where isIncluded: (UUID) -> Bool = { _ in true }) -> Set<UUID> {
+        guard let agent = agents[accountID] else { return [] }
+        let ids = agent.withdrawMessages(Set(pendingMessages.filter { isIncluded($0.value) }.keys))
+        let withdrawn = Set(ids.compactMap { pendingMessages.removeValue(forKey: $0) })
+        waitingMessages.subtract(withdrawn)
+        return withdrawn
+    }
+
+    private func markNotSent(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        for i in messages.indices where ids.contains(messages[i].id) { messages[i].status = .failed("Not sent") }
+        Storage.save(messages, to: "messages.json")
+    }
+
+    private func saveDraftsSoon() {
+        draftsSave?.cancel()
+        let save = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.saveDrafts() } }
+        draftsSave = save
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: save)
+    }
+
+    private func saveDrafts() {
+        guard draftsSave != nil else { return }
+        draftsSave?.cancel()
+        draftsSave = nil
+        Storage.save(drafts, to: "drafts.json")
     }
 
     /// Whether the user can see this conversation right now.
@@ -583,10 +681,20 @@ final class PhoneModel {
 
     /// Marking a conversation read also removes its notifications, so only do it once it has been seen.
     func markReadIfViewing(_ key: String) {
-        if isViewing(key) { markRead(key) }
+        if isViewing(key), keptUnread != key { markRead(key) }
+    }
+
+    func markUnread(_ key: String) {
+        guard let last = messages.indices.filter({ messages[$0].conversationKey == key && !messages[$0].isOutgoing })
+            .max(by: { messages[$0].date < messages[$1].date }) else { return }
+        messages[last].isRead = false
+        if selectedConversation == key { keptUnread = key }
+        Storage.save(messages, to: "messages.json")
+        refreshBadges()
     }
 
     func markRead(_ key: String) {
+        if keptUnread == key { keptUnread = nil }
         var changed = false
         for i in messages.indices where messages[i].conversationKey == key && !messages[i].isRead {
             messages[i].isRead = true
@@ -599,16 +707,33 @@ final class PhoneModel {
         }
     }
 
+    func deleteMessage(_ message: ChatMessage) {
+        _ = withdrawMessages(from: message.accountID) { $0 == message.id }
+        messages.removeAll { $0.id == message.id }
+        let key = message.conversationKey
+        if selectedConversation == key, !messages.contains(where: { $0.conversationKey == key }) { selectedConversation = nil }
+        NotificationManager.shared.clearMessage(message.id)
+        Storage.save(messages, to: "messages.json")
+        refreshBadges()
+    }
+
     func deleteConversation(_ key: String) {
+        let deleted = messages.filter { $0.conversationKey == key }
+        if let accountID = deleted.first?.accountID {
+            _ = withdrawMessages(from: accountID) { id in deleted.contains { $0.id == id } }
+        }
         messages.removeAll { $0.conversationKey == key }
+        drafts[key] = ""
         if selectedConversation == key { selectedConversation = nil }
+        NotificationManager.shared.clearMessages(conversation: key)
         Storage.save(messages, to: "messages.json")
         refreshBadges()
     }
 
     func startConversation(with peer: String) {
         section = .messages
-        if let account = messagingAccounts.first {
+        let account = messagingAccounts.first
+        if let account {
             let key = Conversation.key(accountID: account.id, peer: peer)
             if messages.contains(where: { $0.conversationKey == key }) {
                 selectedConversation = key
@@ -616,9 +741,17 @@ final class PhoneModel {
                 return
             }
         }
-        newMessageRecipient = peer
+        let accountID = account?.id ?? UUID()
+        drafts.startNewMessage(to: peer) { Conversation.key(accountID: accountID, peer: $0) }
         composingNewMessage = true
         selectedConversation = nil
+    }
+
+    /// People you recently texted or called whose name or number matches what was typed.
+    func recentPeople(matching query: String, limit: Int = 4) -> [RecentPerson] {
+        let voicemail = Set(accounts.map(\.voicemailNumber))
+        return RecentPerson.matching(query, conversations: conversations,
+                                     history: history.filter { !voicemail.contains($0.remoteUser) }, limit: limit) { displayName(for: $0, name: $1) }
     }
 
     private func received(_ incoming: IncomingMessage) {
@@ -640,8 +773,9 @@ final class PhoneModel {
 
     private func messageStatusChanged(_ id: UUID, _ status: MessageDeliveryStatus) {
         guard let messageID = pendingMessages[id], let index = messages.firstIndex(where: { $0.id == messageID }) else { return }
+        if status == .waiting { waitingMessages.insert(messageID) } else { waitingMessages.remove(messageID) }
         switch status {
-        case .sending: messages[index].status = .sending
+        case .waiting, .sending: messages[index].status = .sending
         case .sent:
             messages[index].status = .sent
             pendingMessages[id] = nil

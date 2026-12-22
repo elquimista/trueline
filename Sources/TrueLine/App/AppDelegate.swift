@@ -73,38 +73,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { Updater.shared.applicationWillTerminate() }
+        Storage.flush()
     }
 
     @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let string = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue else { return }
-        MainActor.assumeIsolated { openPhoneLink(string) }
-    }
-
-    @MainActor
-    private func openPhoneLink(_ link: String) {
-        var target = link
-        for prefix in ["callto://", "callto:", "tel://", "tel:"] where target.lowercased().hasPrefix(prefix) {
-            target = String(target.dropFirst(prefix.count))
-            break
-        }
-        if target.lowercased().hasPrefix("sip://") { target = "sip:" + target.dropFirst(6) }
-        target = target.removingPercentEncoding ?? target
-        // Drop tel: parameters such as ;phone-context.
-        if !target.lowercased().hasPrefix("sip") , let semi = target.firstIndex(of: ";") { target = String(target[..<semi]) }
-        guard !target.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-
-        let model = PhoneModel.shared
-        let display = model.displayName(for: target.replacingOccurrences(of: "sip:", with: ""), name: nil)
-        if UserDefaults.standard.bool(forKey: Preferences.confirmLinkCalls) {
-            NSApp.activate(ignoringOtherApps: true)
-            let alert = NSAlert()
-            alert.messageText = "Call \(display)?"
-            alert.informativeText = target
-            alert.addButton(withTitle: "Call")
-            alert.addButton(withTitle: "Cancel")
-            alert.icon = NSImage(systemSymbolName: "phone.fill", accessibilityDescription: nil)
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-        }
-        model.call(target)
+        MainActor.assumeIsolated { PhoneModel.shared.openPhoneLink(string) }
     }
 }

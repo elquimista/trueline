@@ -60,6 +60,10 @@ public final class PhoneEngine: @unchecked Sendable {
             ? path.availableInterfaces.map(\.name).joined(separator: ",") + "|" + (path.gateways.map { "\($0)" }.joined(separator: ","))
             : "offline"
         defer { lastPathSignature = signature }
+        if path.status != .satisfied {
+            let all = lock.withLock { agents.allObjects }
+            for agent in all where !agent.isServerLocal { agent.networkLost() }
+        }
         guard let last = lastPathSignature, last != signature, path.status == .satisfied else { return }
         networkDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in self?.networkDidChange() }

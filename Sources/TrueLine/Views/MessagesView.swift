@@ -56,6 +56,7 @@ struct MessagesView: View {
 private struct ConversationList: View {
     @Environment(PhoneModel.self) private var model
     @State private var search = ""
+    @State private var deleting: Conversation?
 
     var body: some View {
         @Bindable var model = model
@@ -71,9 +72,14 @@ private struct ConversationList: View {
                     ConversationRow(conversation: conversation)
                         .tag(conversation.id)
                         .contextMenu {
+                            if conversation.unreadCount > 0 {
+                                Button("Mark as Read") { model.markRead(conversation.id) }
+                            } else if conversation.hasReceived {
+                                Button("Mark as Unread") { model.markUnread(conversation.id) }
+                            }
                             Button("Call") { model.call(conversation.peer, from: conversation.accountID) }
                             Divider()
-                            Button("Delete Conversation", role: .destructive) { model.deleteConversation(conversation.id) }
+                            Button("Delete Conversation…", role: .destructive) { deleting = conversation }
                         }
                 }
             }
@@ -85,6 +91,13 @@ private struct ConversationList: View {
                         .font(.system(size: 12))
                 }
             }
+        }
+        .alert("Delete this conversation?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+               presenting: deleting) { conversation in
+            Button("Delete", role: .destructive) { model.deleteConversation(conversation.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { conversation in
+            Text("All messages with \(model.displayName(for: conversation.peer, name: conversation.peerName)) will be deleted from this Mac. You can't undo this.")
         }
     }
 
@@ -126,6 +139,8 @@ private struct ConversationRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
+            // Otherwise the line starts at the first text in the row, which may be the avatar's initials.
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
         .padding(.vertical, 4)
     }
@@ -142,21 +157,31 @@ private struct ConversationRow: View {
 private struct ThreadView: View {
     @Environment(PhoneModel.self) private var model
     var key: String
+    @State private var deleting: ChatMessage?
 
     var body: some View {
         let messages = model.messages(in: key)
+        let lastSent = messages.last(where: \.isOutgoing)?.id
+        // Codes expire, so only the latest gets a button.
+        let lastCode = messages.suffix(10).last { !$0.isOutgoing && MessageText.code(in: $0.text) != nil }?.id
         let peer = messages.last?.peer ?? ""
         let accountID = messages.last?.accountID
+        // Only their own messages say who they are, unless they're a contact.
+        let peerName = messages.last { $0.peerName != nil }?.peerName
         let contact = model.contacts.contact(for: peer)
+        let title = model.displayName(for: peer, name: peerName)
+        let subtitle = subtitle(peer: peer, title: title, accountID: accountID)
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Avatar(name: contact?.name ?? messages.last?.peerName ?? "", imageData: contact?.thumbnail, size: 30)
+                Avatar(name: contact?.name ?? peerName ?? "", imageData: contact?.thumbnail, size: 30)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(model.displayName(for: peer, name: messages.last?.peerName))
+                    Text(title)
                         .font(.system(size: 13, weight: .semibold))
-                    Text(subtitle(peer: peer, accountID: accountID))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Button {
@@ -172,39 +197,49 @@ private struct ThreadView: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                            if index == 0 || message.date.timeIntervalSince(messages[index - 1].date) > 1800 {
-                                Text(message.date.formatted(date: .abbreviated, time: .shortened))
+                    LazyVStack(spacing: 0) {
+                        ForEach(ThreadRow.rows(for: messages)) { row in
+                            if row.showsDate {
+                                Text(Format.dayAndTime(row.message.date))
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
-                                    .padding(.top, 12)
-                                    .padding(.bottom, 4)
+                                    .padding(.top, 16)
+                                    .padding(.bottom, 8)
                             }
-                            Bubble(message: message, showStatus: message.isOutgoing && index == messages.lastIndex(where: \.isOutgoing))
-                                .id(message.id)
+                            Bubble(row: row, showStatus: row.id == lastSent, showCode: row.id == lastCode) { deleting = row.message }
+                                .padding(.top, row.showsDate ? 0 : (row.joinsPrevious ? 2 : 9))
+                                .id(row.id)
                         }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
                 .onAppear { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
-                .onChange(of: messages.count) {
+                .onChange(of: messages.last?.id) {
                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
                     model.markReadIfViewing(key)
                 }
             }
 
             Divider()
-            Composer(placeholder: "Message") { text in
-                model.sendMessage(text, to: peer, accountID: accountID)
+            Composer(placeholder: "Message", draft: key) { text in
+                if model.sendMessage(text, to: peer, accountID: accountID) { model.drafts[key] = "" }
             }
         }
         .onAppearOrReturn { model.markReadIfViewing(key) }
+        .alert("Delete this message?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+               presenting: deleting) { message in
+            Button("Delete", role: .destructive) { model.deleteMessage(message) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("It will be deleted from this Mac only. You can't undo this.")
+        }
     }
 
-    private func subtitle(peer: String, accountID: UUID?) -> String {
-        var parts = [PhoneNumber.pretty(peer)]
+    /// Their number, unless that's already the title, and the account when there's a choice.
+    private func subtitle(peer: String, title: String, accountID: UUID?) -> String {
+        let number = PhoneNumber.pretty(peer)
+        var parts = number == title ? [] : [number]
         if model.messagingAccounts.count > 1, let account = model.account(accountID) { parts.append("via \(account.title)") }
         return parts.joined(separator: " · ")
     }
@@ -212,10 +247,15 @@ private struct ThreadView: View {
 
 private struct Bubble: View {
     @Environment(PhoneModel.self) private var model
-    var message: ChatMessage
+    var row: ThreadRow
     var showStatus: Bool
+    var showCode: Bool
+    var onDelete: () -> Void
+
+    private var message: ChatMessage { row.message }
 
     var body: some View {
+        let code = message.isOutgoing ? nil : MessageText.code(in: message.text)
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 3) {
             HStack(alignment: .bottom, spacing: 6) {
                 if message.isOutgoing { Spacer(minLength: 60) }
@@ -226,25 +266,32 @@ private struct Bubble: View {
                     .buttonStyle(.plain)
                     .help("Not delivered. Click to try again.")
                 }
-                Text(message.text)
+                Text(MessageText.attributed(message.text))
                     .font(.system(size: 13.5))
                     .textSelection(.enabled)
                     .foregroundStyle(message.isOutgoing ? .white : .primary)
+                    .tint(message.isOutgoing ? .white : .accentColor)
+                    .environment(\.openURL, OpenURLAction(handler: open))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(
-                        RoundedRectangle(cornerRadius: 17, style: .continuous)
+                        shape
                             .fill(message.isOutgoing ? AnyShapeStyle(Color.accentColor.gradient) : AnyShapeStyle(Color.primary.opacity(0.09)))
                     )
                     .opacity(message.status == .sending ? 0.7 : 1)
                     .help(message.date.formatted(date: .abbreviated, time: .shortened))
                     .contextMenu {
-                        Button("Copy") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(message.text, forType: .string)
-                        }
+                        Button("Copy") { copy(message.text) }
+                        if let code { Button("Copy \(code)") { copy(code) } }
+                        if isWaiting { Button("Don't Send") { model.takeBack(message) } }
+                        Divider()
+                        Button("Delete Message…", role: .destructive, action: onDelete)
                     }
                 if !message.isOutgoing { Spacer(minLength: 60) }
+            }
+            if showCode, let code {
+                CopyCodeButton(code: code) { copy(code) }
+                    .padding(.top, 3)
             }
             if showStatus {
                 statusLabel
@@ -254,14 +301,58 @@ private struct Bubble: View {
         }
     }
 
+    private var isWaiting: Bool { model.waitingMessages.contains(message.id) }
+
+    /// Messages in a group have tighter corners where they meet.
+    private var shape: UnevenRoundedRectangle {
+        let top: CGFloat = row.joinsPrevious ? 5 : 17, bottom: CGFloat = row.joinsNext ? 5 : 17
+        return message.isOutgoing
+            ? UnevenRoundedRectangle(topLeadingRadius: 17, bottomLeadingRadius: 17, bottomTrailingRadius: bottom, topTrailingRadius: top, style: .continuous)
+            : UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: 17, topTrailingRadius: 17, style: .continuous)
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func open(_ url: URL) -> OpenURLAction.Result {
+        guard url.scheme == MessageText.phoneScheme else { return .systemAction }
+        // Asking first blocks, so let the click finish.
+        DispatchQueue.main.async { model.openPhoneLink(url.absoluteString, from: message.accountID) }
+        return .handled
+    }
+
     @ViewBuilder
     private var statusLabel: some View {
         switch message.status {
+        case .sending where isWaiting:
+            Text("Will be sent when you're back online").foregroundStyle(.secondary)
         case .sending: Text("Sending…").foregroundStyle(.secondary)
         case .sent: Text("Sent").foregroundStyle(.secondary)
         case .failed(let reason):
             Text("Not Delivered — \(reason)").foregroundStyle(Color.callRed)
         case .received: EmptyView()
+        }
+    }
+}
+
+private struct CopyCodeButton: View {
+    var code: String
+    var copy: () -> Void
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            copy()
+            copied = true
+        } label: {
+            Label(copied ? "Copied" : "Copy \(code)", systemImage: copied ? "checkmark" : "doc.on.doc")
+        }
+        .controlSize(.small)
+        .task(id: copied) {
+            guard copied, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+            copied = false
         }
     }
 }
@@ -272,6 +363,7 @@ private struct NewMessageView: View {
     @Environment(PhoneModel.self) private var model
     @FocusState private var toFocused: Bool
     @State private var accountID: UUID?
+    @State private var chosen: String?
 
     var body: some View {
         @Bindable var model = model
@@ -295,51 +387,101 @@ private struct NewMessageView: View {
             .padding(.vertical, 12)
             Divider()
 
-            let matches = model.contacts.search(model.newMessageRecipient, limit: 6)
-            if !matches.isEmpty && model.contacts.contact(for: model.newMessageRecipient) == nil {
-                List(matches, id: \.1.id) { contact, number in
-                    Button {
-                        model.newMessageRecipient = number.value
-                    } label: {
-                        HStack {
-                            Avatar(name: contact.name, imageData: contact.thumbnail, size: 26)
-                            Text(contact.name)
-                            Text(number.value).foregroundStyle(.secondary)
-                            Spacer()
-                            Text(number.label).foregroundStyle(.tertiary)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+            if chosen != model.newMessageRecipient {
+                RecipientSuggestions(query: model.newMessageRecipient) { recipient, account in
+                    chosen = recipient
+                    model.newMessageRecipient = recipient
+                    if model.messagingAccounts.contains(where: { $0.id == account }) { accountID = account }
                 }
-                .listStyle(.plain)
             } else {
                 Spacer()
             }
             Divider()
-            Composer(placeholder: "Message") { text in
-                let recipient = model.newMessageRecipient
-                guard !recipient.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-                model.sendMessage(text, to: recipient, accountID: accountID)
+            Composer(placeholder: "Message", draft: Drafts.newMessage) { text in
+                guard model.sendMessage(text, to: model.newMessageRecipient, accountID: accountID) else { return }
                 model.composingNewMessage = false
-                model.newMessageRecipient = ""
+                model.drafts.clearNewMessage()
             }
         }
         .onAppear { toFocused = model.newMessageRecipient.isEmpty }
     }
 }
 
+/// People to write to: those you were in touch with lately, then your other contacts.
+private struct RecipientSuggestions: View {
+    @Environment(PhoneModel.self) private var model
+    var query: String
+    /// Also gives the account they were last in touch with, if any.
+    var choose: (String, UUID?) -> Void
+
+    var body: some View {
+        let recent = model.recentPeople(matching: query)
+        let known = Set(recent.map(\.id))
+        let contacts = model.contacts.contact(for: query) == nil
+            ? model.contacts.search(query, limit: 6).filter { !known.contains(PhoneNumber.matchKey($0.1.value)) } : []
+        if recent.isEmpty && contacts.isEmpty {
+            Spacer()
+        } else {
+            List {
+                if !recent.isEmpty {
+                    Section("Recent") {
+                        ForEach(recent) { person in
+                            let contact = model.contacts.contact(for: person.peer)
+                            let number = PhoneNumber.pretty(person.peer)
+                            row(name: person.name, avatar: contact?.name ?? (person.name == number ? "" : person.name),
+                                image: contact?.thumbnail, detail: person.name == number ? person.lastContact() : "\(number) · \(person.lastContact())") {
+                                choose(person.peer, person.accountID)
+                            }
+                        }
+                    }
+                }
+                if !contacts.isEmpty {
+                    Section("Contacts") {
+                        ForEach(contacts, id: \.1.id) { contact, number in
+                            row(name: contact.name, avatar: contact.name, image: contact.thumbnail,
+                                detail: "\(number.label) · \(number.value)") { choose(number.value, nil) }
+                        }
+                    }
+                }
+            }
+            .listStyle(.inset(alternatesRowBackgrounds: false))
+        }
+    }
+
+    private func row(name: String, avatar: String, image: Data?, detail: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Avatar(name: avatar, imageData: image, size: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 // MARK: - Composer
 
 struct Composer: View {
+    @Environment(PhoneModel.self) private var model
     var placeholder: String
+    /// Where the text is kept until it has been sent.
+    var draft: String
     var onSend: (String) -> Void
-    @State private var text = ""
     @FocusState private var focused: Bool
 
+    private var text: String { model.drafts[draft] }
+
     var body: some View {
+        @Bindable var model = model
         HStack(alignment: .bottom, spacing: 8) {
-            TextField(placeholder, text: $text, axis: .vertical)
+            TextField(placeholder, text: $model.drafts[draft], axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5))
                 .lineLimit(1...6)
@@ -359,7 +501,20 @@ struct Composer: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            continueDraft()
+        }
+    }
+
+    /// Focusing a text field selects everything in it, so the next key would replace the draft.
+    private func continueDraft() {
+        let text = text
+        guard !text.isEmpty else { return }
+        DispatchQueue.main.async {
+            let editor = NSApp.windows.lazy.compactMap { $0.firstResponder as? NSTextView }.first { $0.string == text }
+            editor?.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        }
     }
 
     private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -367,7 +522,6 @@ struct Composer: View {
     private func send() {
         guard canSend else { return }
         onSend(text)
-        text = ""
         focused = true
     }
 }

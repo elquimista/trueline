@@ -32,6 +32,9 @@ enum Storage {
         let url = directory.appendingPathComponent(name)
         writeQueue.async { try? data.write(to: url, options: .atomic) }
     }
+
+    /// Waits for everything saved so far to be on disk.
+    static func flush() { writeQueue.sync {} }
 }
 
 // MARK: - Keychain
@@ -190,6 +193,8 @@ struct Conversation: Identifiable, Hashable {
     var peerName: String?
     var lastMessage: ChatMessage
     var unreadCount: Int
+    /// They have written, so there is something to mark as unread.
+    var hasReceived: Bool
 
     static func key(accountID: UUID, peer: String) -> String {
         "\(accountID.uuidString)|\(PhoneNumber.matchKey(peer))"

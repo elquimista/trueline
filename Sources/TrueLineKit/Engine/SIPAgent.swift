@@ -186,6 +186,10 @@ public final class SIPAgent: @unchecked Sendable {
     // Calls
     private var calls: [UUID: SIPCall] = [:]
 
+    // Messages
+    /// Texts written while offline, oldest first. They go out once we're signed in again.
+    private var waitingMessages: [(id: UUID, target: String, text: String)] = []
+
     private let allowHeader = "INVITE, ACK, CANCEL, BYE, OPTIONS, MESSAGE, NOTIFY, REFER, INFO, UPDATE"
     private let supportedHeader = "replaces"
 
@@ -256,6 +260,17 @@ public final class SIPAgent: @unchecked Sendable {
         }
     }
 
+    /// The Mac has no network at all. Without this we'd look online until the next sign-in is due.
+    func networkLost() {
+        queue.async { [self] in
+            guard running else { return }
+            setRegistration(.failed("No network connection"))
+        }
+    }
+
+    /// The server runs on this Mac, so it can be reached without a network.
+    var isServerLocal: Bool { trustedIPs.contains("127.0.0.1") || trustedIPs.contains("::1") }
+
     public func refreshRegistration() {
         queue.async { [self] in
             guard running else { return }
@@ -313,12 +328,22 @@ public final class SIPAgent: @unchecked Sendable {
         }
     }
 
-    /// Sends a text message; delivery status arrives as `.messageStatus` events with the returned id.
+    /// Sends a text message, once we're online; delivery status arrives as `.messageStatus` events
+    /// with the returned id.
     @discardableResult
     public func sendMessage(to target: String, text: String) -> UUID {
         let id = UUID()
         queue.async { self.sendMessageInternal(id: id, target: target, text: text) }
         return id
+    }
+
+    /// Takes back messages that are still waiting to be sent, and returns which ones were.
+    public func withdrawMessages(_ ids: Set<UUID>) -> Set<UUID> {
+        queue.sync {
+            let withdrawn = ids.intersection(waitingMessages.map(\.id))
+            waitingMessages.removeAll { withdrawn.contains($0.id) }
+            return withdrawn
+        }
     }
 
     public func quality(for id: UUID) -> CallQuality? {
@@ -430,6 +455,7 @@ public final class SIPAgent: @unchecked Sendable {
             sendRegister()
         } else {
             setRegistration(.registered)
+            sendWaitingMessages()
         }
         if refreshCallsWhenReady {
             refreshCallsWhenReady = false
@@ -919,6 +945,7 @@ public final class SIPAgent: @unchecked Sendable {
             let granted = grantedExpiry(response, requested: expires)
             registrationRetryDelay = 5
             setRegistration(.registered)
+            sendWaitingMessages()
             let refresh = max(15, Double(granted) * 0.85)
             registrationTimer = after(refresh) { [weak self] in self?.sendRegister() }
         } else if code == 401 || code == 407 {
@@ -1771,8 +1798,9 @@ public final class SIPAgent: @unchecked Sendable {
             emitStatus(id, .failed("Invalid recipient"))
             return
         }
-        guard transportReady else {
-            emitStatus(id, .failed("Not connected"))
+        guard transportReady, registration == .registered else {
+            waitingMessages.append((id, target, text))
+            emitStatus(id, .waiting)
             return
         }
         var from = localIdentity
@@ -1792,6 +1820,16 @@ public final class SIPAgent: @unchecked Sendable {
             } else {
                 self.emitStatus(id, .failed("\(response.reasonPhrase) (\(response.statusCode))"))
             }
+        }
+    }
+
+    private func sendWaitingMessages() {
+        guard running else { return }
+        let messages = waitingMessages
+        waitingMessages = []
+        for message in messages {
+            emitStatus(message.id, .sending)
+            sendMessageInternal(id: message.id, target: message.target, text: message.text)
         }
     }
 

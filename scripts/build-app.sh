@@ -62,9 +62,11 @@ if [[ -n "${BUILD_NUMBER:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
 fi
 if [[ "$MODE" == "dev" ]]; then
-  # tel: and sip: links stay with the real app.
+  # tel: and sip: links stay with the real app. Only the phone numbers in its own texts come here.
   /usr/libexec/PlistBuddy -c "Set :CFBundleName TrueLine Dev" -c "Set :CFBundleDisplayName TrueLine Dev" \
-    -c "Set :CFBundleIdentifier app.trueline.mac.dev" -c "Delete :CFBundleURLTypes" "$APP/Contents/Info.plist"
+    -c "Set :CFBundleIdentifier app.trueline.mac.dev" -c "Delete :CFBundleURLTypes:0:CFBundleURLSchemes" \
+    -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" \
+    -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string app.trueline.mac.dev" "$APP/Contents/Info.plist"
   if [[ scripts/make-icon.swift -nt "$ICON" ]]; then swift -O scripts/make-icon.swift --dev "$ICON"; fi
 elif [[ ! -f "$ICON" ]]; then
   swift -O scripts/make-icon.swift "$ICON"

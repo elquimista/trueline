@@ -93,6 +93,11 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    func clearMessage(_ id: UUID) {
+        guard available else { return }
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id.uuidString])
+    }
+
     func clearMissedCalls() {
         guard available else { return }
         let center = UNUserNotificationCenter.current()

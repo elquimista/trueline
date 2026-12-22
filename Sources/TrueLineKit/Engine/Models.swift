@@ -252,6 +252,8 @@ public struct IncomingMessage: Sendable {
 }
 
 public enum MessageDeliveryStatus: Equatable, Sendable {
+    /// We're offline; it will be sent once that changes.
+    case waiting
     case sending
     case sent
     case failed(String)

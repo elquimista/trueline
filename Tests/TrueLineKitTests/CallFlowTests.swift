@@ -186,6 +186,33 @@ final class CallFlowTests: XCTestCase {
         return (carol, log)
     }
 
+    func testTextsWrittenOfflineAreSentOnceOnline() throws {
+        alice.networkLost()
+        waitUntil { self.aliceLog.registration == .failed("No network connection") }
+        let texts = (1...3).map { "Message \($0)" }
+        let ids = texts.map { alice.sendMessage(to: "bob", text: $0) }
+        waitUntil { ids.allSatisfy { self.aliceLog.statuses[$0] == .waiting } }
+        XCTAssertEqual(server.requests("MESSAGE"), 0)
+
+        XCTAssertEqual(alice.withdrawMessages([ids[1], UUID()]), [ids[1]])
+        alice.networkChanged()
+        waitUntil { [ids[0], ids[2]].allSatisfy { self.aliceLog.statuses[$0] == .sent } && self.bobLog.messages.count >= 2 }
+        XCTAssertEqual(bobLog.messages.map(\.text), [texts[0], texts[2]])
+        XCTAssertEqual(aliceLog.statuses[ids[1]], .waiting, "withdrawn, so it never went anywhere")
+        XCTAssertEqual(alice.withdrawMessages(Set(ids)), [], "too late once sent")
+    }
+
+    /// A text can be written before the account has signed in for the first time.
+    func testTextsWaitForTheFirstSignIn() throws {
+        let log = Recorder()
+        server.passwords["carol"] = "singer"
+        let carol = makeAgent("carol", "singer", recorder: log)
+        defer { carol.stop() }
+        carol.start()
+        let id = carol.sendMessage(to: "bob", text: "Hello")
+        waitUntil { log.statuses[id] == .sent && self.bobLog.messages.count == 1 }
+    }
+
     func testBlindTransfer() throws {
         // Alice calls Bob, Bob transfers Alice to Carol.
         let (carol, carolLog) = addCarol()
