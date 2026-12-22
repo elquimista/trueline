@@ -1,5 +1,5 @@
 // Draws TrueLine's app icon and packs it into an .icns file.
-// Usage: swift scripts/make-icon.swift Resources/AppIcon.icns
+// Usage: swift scripts/make-icon.swift [--dev] Resources/AppIcon.icns
 //
 // The mark is one circle. Two discs, the people talking, sit just inside it and
 // a band along the circle joins them into a handset; a fine line carries the
@@ -8,11 +8,13 @@
 //
 // The colors are for finding it in a full Dock: electric lime, which is brighter
 // than its neighbors and far from the usual greens, blues, oranges and whites of
-// chat and phone apps, with the mark in midnight blue for contrast.
+// chat and phone apps, with the mark in midnight blue for contrast. Dev builds
+// (--dev) swap the two and say DEV, so they can't be mistaken for the real app.
 import AppKit
 import SwiftUI
 
-let output = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "AppIcon.icns"
+let isDev = CommandLine.arguments.contains("--dev")
+let output = CommandLine.arguments.dropFirst().first { $0 != "--dev" } ?? "AppIcon.icns"
 
 // MARK: - Color
 
@@ -29,7 +31,18 @@ func gradient(_ colors: [CGColor], _ locations: [CGFloat]) -> CGGradient {
 
 let lime = gradient([rgb(0xEEFF75), rgb(0xD6FF3D), rgb(0xBDF52F)], [0, 0.5, 1])
 let midnight = gradient([rgb(0x12355A), rgb(0x0C2443), rgb(0x0B1B38), rgb(0x1A1550)], [0, 0.42, 0.78, 1])
-let markShadow = rgb(0x4A5A00, 0.28)
+
+struct Palette {
+    var body: CGGradient, bodyFill: CGColor
+    var topGlow: CGColor, bottomGlow: CGColor
+    var mark: CGGradient, markFill: CGColor, markShadow: CGColor
+}
+
+let palette = isDev
+    ? Palette(body: midnight, bodyFill: rgb(0x0C2443), topGlow: rgb(0x4C8FD6, 0.38), bottomGlow: rgb(0x4B2FB8, 0.45),
+              mark: lime, markFill: rgb(0xD6FF3D), markShadow: rgb(0x000000, 0.35))
+    : Palette(body: lime, bodyFill: rgb(0xD6FF3D), topGlow: rgb(0xFFFFFF, 0.50), bottomGlow: rgb(0x8DEB3A, 0.45),
+              mark: midnight, markFill: rgb(0x0B1B38), markShadow: rgb(0x4A5A00, 0.28))
 
 // MARK: - Geometry (1024 pt canvas, origin at the bottom left)
 
@@ -106,6 +119,26 @@ struct Mark {
     }
 }
 
+/// "DEV" in the mark's own style: strokes with round ends, centered on a point.
+func devLettering(center: CGPoint, height: CGFloat, stroke: CGFloat) -> CGPath {
+    let h = height, bowl = h / 2, eWidth = h * 0.6, vWidth = h * 0.86, space = h * 0.52
+    let dWidth = h * 0.24 + bowl
+    let letters = CGMutablePath()
+    var x: CGFloat = 0
+    letters.move(to: CGPoint(x: x, y: 0))
+    letters.addLine(to: CGPoint(x: x, y: h))
+    letters.addLine(to: CGPoint(x: x + dWidth - bowl, y: h))
+    letters.addArc(center: CGPoint(x: x + dWidth - bowl, y: h / 2), radius: bowl, startAngle: .pi / 2, endAngle: -.pi / 2, clockwise: true)
+    letters.closeSubpath()
+    x += dWidth + space
+    letters.addLines(between: [CGPoint(x: x + eWidth, y: h), CGPoint(x: x, y: h), CGPoint(x: x, y: 0), CGPoint(x: x + eWidth, y: 0)])
+    letters.addLines(between: [CGPoint(x: x, y: h / 2), CGPoint(x: x + eWidth * 0.9, y: h / 2)])
+    x += eWidth + space * 0.9
+    letters.addLines(between: [CGPoint(x: x, y: h), CGPoint(x: x + vWidth / 2, y: 0), CGPoint(x: x + vWidth, y: h)])
+    var place = CGAffineTransform(translationX: center.x - (x + vWidth) / 2, y: center.y - h / 2)
+    return outline(letters.copy(using: &place)!, stroke)
+}
+
 // MARK: - Drawing
 
 func render(pixels: Int) -> CGImage {
@@ -136,15 +169,26 @@ func render(pixels: Int) -> CGImage {
                                    startCenter: point, startRadius: 0, endCenter: point, endRadius: radius, options: [])
     }
 
-    filled(bodyPath, rgb(0xD6FF3D), shadow: rgb(0x000000, 0.32), drop: 10, blur: 26)
+    filled(bodyPath, palette.bodyFill, shadow: rgb(0x000000, 0.32), drop: 10, blur: 26)
 
     clipped(to: bodyPath) {
-        context.drawLinearGradient(lime, start: CGPoint(x: 420, y: 924), end: CGPoint(x: 604, y: 100),
+        context.drawLinearGradient(palette.body, start: CGPoint(x: 420, y: 924), end: CGPoint(x: 604, y: 100),
                                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        glow(rgb(0xFFFFFF, 0.50), at: CGPoint(x: 330, y: 940), radius: 620)
-        glow(rgb(0x8DEB3A, 0.45), at: CGPoint(x: 860, y: 90), radius: 640)
+        glow(palette.topGlow, at: CGPoint(x: 330, y: 940), radius: 620)
+        glow(palette.bottomGlow, at: CGPoint(x: 860, y: 90), radius: 640)
 
-        var mark = Mark.forPixels(pixels)
+        // The lettering is unreadable in the smallest sizes, so there the colors have to do.
+        let label = isDev && pixels > 32
+        let band = CGRect(x: bodyRect.minX, y: bodyRect.minY, width: bodyRect.width, height: 236)
+        let markScale: CGFloat = label ? 0.75 : 1
+        if label {
+            context.saveGState()
+            context.translateBy(x: center.x, y: (band.maxY + bodyRect.maxY) / 2)
+            context.scaleBy(x: markScale, y: markScale)
+            context.translateBy(x: -center.x, y: -center.y)
+        }
+
+        var mark = Mark.forPixels(Int(CGFloat(pixels) * markScale))
         var handset = mark.handset
         var area = CGRect(x: center.x - mark.radius, y: center.y - mark.radius, width: mark.radius * 2, height: mark.radius * 2)
         if mark.line == 0 {
@@ -157,17 +201,27 @@ func render(pixels: Int) -> CGImage {
         }
         func paint(_ path: CGPath) {
             clipped(to: path) {
-                context.drawLinearGradient(midnight, start: CGPoint(x: area.minX + area.width * 0.06, y: area.maxY - area.height * 0.12),
+                context.drawLinearGradient(palette.mark, start: CGPoint(x: area.minX + area.width * 0.06, y: area.maxY - area.height * 0.12),
                                            end: CGPoint(x: area.maxX - area.width * 0.08, y: area.minY + area.height * 0.10),
                                            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             }
         }
         if let line = mark.closingLine {
-            filled(line, rgb(0x0B1B38), shadow: markShadow, drop: 12, blur: 34)
+            filled(line, palette.markFill, shadow: palette.markShadow, drop: 12, blur: 34)
             paint(line)
         }
-        filled(handset, rgb(0x0B1B38), shadow: markShadow, drop: 12, blur: 34)
+        filled(handset, palette.markFill, shadow: palette.markShadow, drop: 12, blur: 34)
         paint(handset)
+
+        if label {
+            context.restoreGState()
+            clipped(to: CGPath(rect: band, transform: nil)) {
+                context.drawLinearGradient(palette.mark, start: CGPoint(x: band.minX, y: band.maxY), end: CGPoint(x: band.maxX, y: band.minY), options: [])
+            }
+            context.addPath(devLettering(center: CGPoint(x: band.midX, y: band.midY + 4), height: 112, stroke: pixels > 128 ? 34 : 38))
+            context.setFillColor(palette.bodyFill)
+            context.fillPath()
+        }
     }
 
     // Light catching the rim, strongest along the top.

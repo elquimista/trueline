@@ -65,6 +65,8 @@ The team ID that notarization needs is read from the certificate. An Apple Devel
 
 You can open `Package.swift` in Xcode to edit and debug. Launch the bundled app (`make run`) when you need microphone, Contacts or notification permissions, because macOS grants those to app bundles.
 
+`make dev` builds and launches **TrueLine Dev**: a debug build with a dark icon marked DEV and its own settings, accounts and history, so it can run beside the real app. It doesn't open `tel:` or `sip:` links.
+
 > An ad-hoc-signed rebuild looks like a new app to macOS privacy controls, so you'll be asked for microphone access again after each one. Builds signed with your Apple Development certificate keep their permissions.
 
 ## Try it without a provider

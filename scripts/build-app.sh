@@ -2,6 +2,8 @@
 # Builds TrueLine.app into ./build.
 #   scripts/build-app.sh            release build for this Mac's architecture
 #   scripts/build-app.sh universal  release build for Apple silicon + Intel
+#   scripts/build-app.sh dev        debug build as "TrueLine Dev", with its own icon,
+#                                   settings and data, to run beside the real app
 #   SIGN_IDENTITY="Developer ID Application: …" scripts/build-app.sh universal
 #
 # Signing: with SIGN_IDENTITY unset, local builds use this Mac's Apple Development
@@ -17,8 +19,14 @@ cd "$(dirname "$0")/.."
 
 MODE="${1:-native}"
 APP="build/TrueLine.app"
+ICON="Resources/AppIcon.icns"
 
-if [[ "$MODE" == "universal" ]]; then
+if [[ "$MODE" == "dev" ]]; then
+  APP="build/TrueLine Dev.app"
+  ICON=".build/AppIconDev.icns"
+  swift build --product TrueLine
+  BIN=".build/debug/TrueLine"
+elif [[ "$MODE" == "universal" ]]; then
   swift build -c release --arch arm64 --arch x86_64
   BIN=".build/apple/Products/Release/TrueLine"
 else
@@ -53,10 +61,15 @@ fi
 if [[ -n "${BUILD_NUMBER:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
 fi
-if [[ ! -f Resources/AppIcon.icns ]]; then
-  swift scripts/make-icon.swift Resources/AppIcon.icns
+if [[ "$MODE" == "dev" ]]; then
+  # tel: and sip: links stay with the real app.
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName TrueLine Dev" -c "Set :CFBundleDisplayName TrueLine Dev" \
+    -c "Set :CFBundleIdentifier app.trueline.mac.dev" -c "Delete :CFBundleURLTypes" "$APP/Contents/Info.plist"
+  if [[ scripts/make-icon.swift -nt "$ICON" ]]; then swift scripts/make-icon.swift --dev "$ICON"; fi
+elif [[ ! -f "$ICON" ]]; then
+  swift scripts/make-icon.swift "$ICON"
 fi
-cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"
 
 if [[ -n "${SIGN_IDENTITY:-}" ]]; then
   IDENTITY="$SIGN_IDENTITY"

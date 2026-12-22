@@ -8,7 +8,9 @@ import TrueLineKit
 enum Storage {
     static let directory: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("TrueLine", isDirectory: true)
+        // Named after the app, so a dev build keeps its own data.
+        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "TrueLine"
+        let dir = base.appendingPathComponent(name, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
