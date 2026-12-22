@@ -12,6 +12,8 @@ final class CallPanelController: NSObject, NSWindowDelegate {
 
     private var panel: CallPanel?
     private let originKey = "callPanelTopRight"
+    /// Where the panel's top right corner was last put; anywhere else means the user dragged it.
+    private var anchor = NSPoint.zero
     private var isDismissing = false
 
     func update(hasCalls: Bool) {
@@ -66,7 +68,8 @@ final class CallPanelController: NSObject, NSWindowDelegate {
                               styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
                               backing: .buffered, defer: true)
         panel.isFloatingPanel = true
-        panel.level = .floating
+        // Above notifications, which would otherwise cover the buttons for answering.
+        panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.backgroundColor = .clear
         panel.isOpaque = false
@@ -93,7 +96,9 @@ final class CallPanelController: NSObject, NSWindowDelegate {
         let screen = NSScreen.main ?? NSScreen.screens.first
         guard let visible = screen?.visibleFrame else { return }
         let size = panel.frame.size
-        var topRight = NSPoint(x: visible.maxX - 14, y: visible.maxY - 10)
+        // Where macOS shows notifications and its own incoming calls: 16 points from the right edge
+        // and 15 below the menu bar.
+        var topRight = NSPoint(x: visible.maxX - 16 + CallPanelView.margin, y: visible.maxY - 15 + CallPanelView.margin)
         if let saved = UserDefaults.standard.string(forKey: originKey) {
             let point = NSPointFromString(saved)
             if NSScreen.screens.contains(where: { $0.visibleFrame.insetBy(dx: -2, dy: -2).contains(point) }) {
@@ -104,12 +109,16 @@ final class CallPanelController: NSObject, NSWindowDelegate {
         let bounds = NSScreen.screens.first(where: { $0.visibleFrame.contains(topRight) })?.visibleFrame ?? visible
         origin.x = min(max(origin.x, bounds.minX + 4), bounds.maxX - size.width - 4)
         origin.y = min(max(origin.y, bounds.minY + 4), bounds.maxY - size.height)
+        anchor = NSPoint(x: origin.x + size.width, y: origin.y + size.height)
         panel.setFrameOrigin(origin)
     }
 
     func windowDidMove(_ notification: Notification) {
         guard let panel, panel.isVisible else { return }
-        UserDefaults.standard.set(NSStringFromPoint(NSPoint(x: panel.frame.maxX, y: panel.frame.maxY)), forKey: originKey)
+        let topRight = NSPoint(x: panel.frame.maxX, y: panel.frame.maxY)
+        guard hypot(topRight.x - anchor.x, topRight.y - anchor.y) > 1 else { return }
+        anchor = topRight
+        UserDefaults.standard.set(NSStringFromPoint(topRight), forKey: originKey)
     }
 }
 

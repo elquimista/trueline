@@ -4,6 +4,10 @@ import TrueLineKit
 struct CallPanelView: View {
     @Environment(PhoneModel.self) private var model
     @AppStorage("callPanelCompact") private var compact = false
+    /// Room around the cards for their shadows.
+    static let margin: CGFloat = 12
+    /// As wide as a macOS notification, so a call covers one exactly.
+    private static let cardWidth: CGFloat = 344
 
     var body: some View {
         VStack(spacing: 8) {
@@ -22,8 +26,8 @@ struct CallPanelView: View {
                 HeldCallRow(call: call)
             }
         }
-        .padding(12)
-        .frame(width: 344)
+        .padding(Self.margin)
+        .frame(width: Self.cardWidth + 2 * Self.margin)
         .fixedSize(horizontal: false, vertical: true)
         .animation(.spring(duration: 0.3), value: model.calls.map(\.id))
     }
