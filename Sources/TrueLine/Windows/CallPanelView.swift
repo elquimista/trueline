@@ -144,7 +144,9 @@ private struct ActiveCallCard: View {
                     CallStatusText(call: call)
                         .font(.system(size: 13))
                         .foregroundStyle(ended ? Color.callRed : .secondary)
-                    if case .failed(let reason) = call.transfer {
+                    if ended {
+                        EmptyView()
+                    } else if case .failed(let reason) = call.transfer {
                         Text("Transfer failed: \(reason)").font(.system(size: 11)).foregroundStyle(Color.callRed)
                     } else if call.transfer == .inProgress {
                         Text("Transferring…").font(.system(size: 11)).foregroundStyle(.secondary)
@@ -306,9 +308,14 @@ private struct ActiveCallCard: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Transfer", action: transfer)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(transferTarget.trimmingCharacters(in: .whitespaces).isEmpty)
+                Group {
+                    Button("Call First", action: callFirst)
+                        .help("Talk to them before handing over the call")
+                    Button("Transfer", action: transfer)
+                        .buttonStyle(.borderedProminent)
+                        .help("Hand over the call right away")
+                }
+                .disabled(transferTarget.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .controlSize(.small)
         }
@@ -323,6 +330,14 @@ private struct ActiveCallCard: View {
         model.transfer(call.id, to: transferTarget)
         transferTarget = ""
         showTransfer = false
+    }
+
+    /// Puts this call on hold and dials the other person. The held call then offers to connect the two.
+    private func callFirst() {
+        let target = transferTarget
+        transferTarget = ""
+        showTransfer = false
+        model.call(target, from: call.accountID)
     }
 }
 
@@ -402,17 +417,27 @@ private struct HeldCallRow: View {
 
     var body: some View {
         Card {
-            HStack(spacing: 10) {
-                Avatar(name: model.contacts.name(for: call.remoteUser) ?? call.remoteName ?? "", size: 28)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(model.displayName(for: call)).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
-                    CallStatusText(call: call).font(.system(size: 11)).foregroundStyle(.secondary)
+            VStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    Avatar(name: model.contacts.name(for: call.remoteUser) ?? call.remoteName ?? "", size: 28)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(model.displayName(for: call)).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                        CallStatusText(call: call).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Swap") { model.swap(to: call.id) }
+                        .controlSize(.small)
+                        .disabled(call.phase != .active)
+                    BigCallButton(kind: .end, size: 26) { model.hangup(call.id) }
                 }
-                Spacer()
-                Button("Swap") { model.swap(to: call.id) }
-                    .controlSize(.small)
-                    .disabled(call.phase != .active)
-                BigCallButton(kind: .end, size: 26) { model.hangup(call.id) }
+                if let partner = model.transferPartner(for: call) {
+                    let name = model.displayName(for: partner)
+                    Button { model.transfer(call.id, toCall: partner.id) } label: {
+                        Text("Transfer to \(name)").lineLimit(1).frame(maxWidth: .infinity)
+                    }
+                    .disabled(partner.phase != .active || call.transfer == .inProgress)
+                    .help("Connects \(model.displayName(for: call)) and \(name), and ends your part of the call")
+                }
             }
             .padding(10)
         }

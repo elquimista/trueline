@@ -369,7 +369,9 @@ enum SDPNegotiator {
                     EncryptedAudio(profile: chosen.profile, tag: $0.tag, keys: SRTPKeyPair(local: localKey($0.key.suite), remote: $0.key))
                 }
                 if let encrypted { attrs.append(SDPCrypto(tag: encrypted.tag, key: encrypted.keys.local).attribute) }
-                attrs.append(SDPAttribute(name: ours.rawValue, value: nil))
+                // While they're on hold, say so the way our offers do, rather than what we happen to do meanwhile.
+                let stated = !localHold ? ours : remoteDir.receives ? .sendonly : .inactive
+                attrs.append(SDPAttribute(name: stated.rawValue, value: nil))
                 sdp.media.append(SDPMedia(type: "audio", port: port, proto: m.proto, formats: formats, attributes: attrs))
 
                 negotiated = NegotiatedAudio(codec: pick.codec, payloadType: pick.pt, dtmfPayloadType: dtmf?.pt,

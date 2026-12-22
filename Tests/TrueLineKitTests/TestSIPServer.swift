@@ -14,6 +14,7 @@ final class TestSIPServer: @unchecked Sendable {
     var challengeMessages = true
     private(set) var log: [String] = []
     private var descriptions: [String] = []
+    private var seen: [SIPMessage] = []
     private let lock = UnfairLock()
 
     var port: Int { Int(socket.localPort) }
@@ -36,9 +37,15 @@ final class TestSIPServer: @unchecked Sendable {
     /// Every session description that has passed through, oldest first.
     var sessionDescriptions: [String] { lock.withLock { descriptions } }
 
+    /// Every message that has passed through, oldest first.
+    var messages: [SIPMessage] { lock.withLock { seen } }
+
+    func address(of user: String) -> SocketAddress? { queue.sync { bindings[user] } }
+
     func isRegistered(_ user: String) -> Bool { queue.sync { bindings[user] != nil } }
 
     private func handle(_ message: SIPMessage, from: SocketAddress) {
+        lock.withLock { seen.append(message) }
         if message.hasSDP { lock.withLock { descriptions.append(message.bodyText) } }
         if message.isRequest {
             lock.withLock { log.append(message.method) }

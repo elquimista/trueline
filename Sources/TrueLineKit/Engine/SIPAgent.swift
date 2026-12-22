@@ -94,8 +94,16 @@ final class SIPCall {
     var queuedHold: Bool?
     var localHold = false
     var transferTimer: DispatchWorkItem?
+    /// The call whose far end this one's is being connected to.
+    var transferPartner: SIPCall?
     /// The call that asked us (via REFER) to place this one.
     var referrer: SIPCall?
+    /// We put this call on hold to follow a transfer, so take it off again if that fails.
+    var heldForTransfer = false
+    /// What our INVITE asks the far end to replace.
+    var replaces: Replaces?
+    /// The call this incoming one takes the place of. Set until it has, and until then the app doesn't hear of it.
+    var replacing: SIPCall?
     var removal: DispatchWorkItem?
 
     // Media
@@ -179,6 +187,7 @@ public final class SIPAgent: @unchecked Sendable {
     private var calls: [UUID: SIPCall] = [:]
 
     private let allowHeader = "INVITE, ACK, CANCEL, BYE, OPTIONS, MESSAGE, NOTIFY, REFER, INFO, UPDATE"
+    private let supportedHeader = "replaces"
 
     init(account: AccountConfiguration, password: String, engine: PhoneEngine, events: @escaping (AgentEvent) -> Void) {
         self.accountID = account.id
@@ -292,9 +301,16 @@ public final class SIPAgent: @unchecked Sendable {
         queue.async { if let call = self.calls[id] { self.sendDTMFInternal(call, digit) } }
     }
 
-    /// Blind transfer.
+    /// Blind transfer: sends the far end to someone else without talking to them first.
     public func transfer(_ id: UUID, to target: String) {
         queue.async { if let call = self.calls[id] { self.transferInternal(call, to: target) } }
+    }
+
+    /// Attended transfer: connects the far ends of two calls to each other, which ends both for us.
+    public func transfer(_ id: UUID, toCall other: UUID) {
+        queue.async {
+            if let call = self.calls[id], let other = self.calls[other] { self.transferInternal(call, toCall: other) }
+        }
     }
 
     /// Sends a text message; delivery status arrives as `.messageStatus` events with the returned id.
@@ -816,8 +832,9 @@ public final class SIPAgent: @unchecked Sendable {
         case "INFO":
             respond(tx, code: dialog(for: request) == nil ? 481 : 200)
         case "OPTIONS":
-            respond(tx, code: 200) { [allowHeader, contactHeader] r in
+            respond(tx, code: 200) { [allowHeader, supportedHeader, contactHeader] r in
                 r.add("Allow", allowHeader)
+                r.add("Supported", supportedHeader)
                 r.add("Accept", "application/sdp, text/plain, message/cpim")
                 r.add("Contact", contactHeader)
             }
@@ -1009,7 +1026,7 @@ public final class SIPAgent: @unchecked Sendable {
 
     // MARK: - Outgoing calls
 
-    private func startCall(id: UUID, target: String, referrer: SIPCall?) {
+    private func startCall(id: UUID, target: String, referrer: SIPCall?, replaces: Replaces? = nil) {
         let uri = targetURI(for: target)
         let info = CallInfo(id: id, accountID: account.id, direction: .outgoing, remoteName: nil,
                             remoteUser: uri?.user ?? uri?.host ?? target, remoteURI: uri?.description ?? target,
@@ -1018,6 +1035,7 @@ public final class SIPAgent: @unchecked Sendable {
         let call = SIPCall(info: info, callID: Random.callID(), localAddress: localIdentity,
                            remoteAddress: NameAddr(uri: uri ?? accountURI), remoteTarget: uri ?? accountURI)
         call.referrer = referrer
+        call.replaces = replaces
         calls[id] = call
         emit(call)
 
@@ -1052,6 +1070,8 @@ public final class SIPAgent: @unchecked Sendable {
                                  callID: call.callID, cseq: call.localCSeq, routes: preloadedRoutes)
         request.add("Contact", contactHeader)
         request.add("Allow", allowHeader)
+        request.add("Supported", supportedHeader)
+        if let replaces = call.replaces { request.add("Replaces", replaces.description) }
         if let authorization { request.add(authorization.name, authorization.value) }
         request.add("Content-Type", "application/sdp")
         request.body = Data(offer.text.utf8)
@@ -1196,17 +1216,29 @@ public final class SIPAgent: @unchecked Sendable {
             respond(tx, code: 482)
             return
         }
+        var replaced: SIPCall?
+        let replaces = request.allHeaders("Replaces")
+        if !replaces.isEmpty {
+            switch callToReplace(replaces) {
+            case .success(let found): replaced = found
+            case .failure(let refusal):
+                respond(tx, code: refusal.code, toTag: Random.tag())
+                return
+            }
+        }
         respond(tx, code: 100)
 
         let identity = callerIdentity(request) ?? from.withoutParams
         let info = CallInfo(id: UUID(), accountID: account.id, direction: .incoming, remoteName: identity.displayName,
                             remoteUser: identity.uri.user ?? identity.uri.host, remoteURI: identity.uri.description,
-                            phase: .incoming, startedAt: Date(), isSetupEncrypted: account.transport == .tls)
+                            phase: .incoming, startedAt: Date(), isSetupEncrypted: account.transport == .tls,
+                            transferredFrom: replaced?.id)
         let call = SIPCall(info: info, callID: callID, localAddress: to.withoutParams, remoteAddress: from.withoutParams,
                            remoteTarget: request.contact?.uri ?? from.uri)
         call.remoteTag = fromTag
         call.routeSet = request.headerValues("Record-Route")
         call.inviteTx = tx
+        call.replacing = replaced
 
         if request.hasSDP {
             let offer = SessionDescription(parsing: request.bodyText)
@@ -1230,13 +1262,18 @@ public final class SIPAgent: @unchecked Sendable {
         }
         calls[call.id] = call
 
-        respond(tx, code: 180, toTag: call.localTag) { [allowHeader, contactHeader] r in
-            r.add("Contact", contactHeader)
-            r.add("Allow", allowHeader)
+        if replaced != nil {
+            // We're already on the phone with someone who is handing us over, so there is nothing to ask.
+            call.answerPending = true
+        } else {
+            respond(tx, code: 180, toTag: call.localTag) { [allowHeader, contactHeader] r in
+                r.add("Contact", contactHeader)
+                r.add("Allow", allowHeader)
+            }
+            let info2 = call.info
+            let events = self.events
+            DispatchQueue.main.async { events(.incomingCall(info2)) }
         }
-        let info2 = call.info
-        let events = self.events
-        DispatchQueue.main.async { events(.incomingCall(info2)) }
 
         media.makeSession(stunServer: account.stunServer) { [weak self] result in
             guard let self else { return }
@@ -1259,6 +1296,24 @@ public final class SIPAgent: @unchecked Sendable {
         }
     }
 
+    private struct Refusal: Error {
+        var code: Int
+    }
+
+    /// The call an INVITE wants to take the place of (RFC 3891 section 3).
+    private func callToReplace(_ headers: [String]) -> Result<SIPCall, Refusal> {
+        guard headers.count == 1, let replaces = Replaces(headers[0]) else { return .failure(Refusal(code: 400)) }
+        let match = calls.values.first {
+            $0.callID == replaces.callID && $0.localTag == replaces.toTag && $0.remoteTag == replaces.fromTag
+        }
+        guard let match else { return .failure(Refusal(code: 481)) }
+        switch match.info.phase {
+        case .active: return replaces.earlyOnly ? .failure(Refusal(code: 486)) : .success(match)
+        case .ended: return .failure(Refusal(code: 603))
+        default: return .failure(Refusal(code: 481)) // still ringing
+        }
+    }
+
     private func callerIdentity(_ request: SIPMessage) -> NameAddr? {
         for header in ["P-Asserted-Identity", "Remote-Party-ID"] {
             if let value = request.headerValues(header).first, var identity = NameAddr(value) {
@@ -1274,6 +1329,19 @@ public final class SIPAgent: @unchecked Sendable {
         guard let session = call.media else {
             call.answerPending = true
             return
+        }
+        if let replaced = call.replacing {
+            guard !replaced.isEnded else {
+                respond(tx, code: 603, toTag: call.localTag)
+                end(call, .declined)
+                return
+            }
+            // Someone who muted themselves or stepped away must not suddenly be heard.
+            call.info.isMuted = replaced.info.isMuted
+            call.localHold = replaced.localHold
+            call.info.isOnHold = replaced.localHold
+            session.setMuted(call.info.isMuted)
+            session.setHeld(call.localHold)
         }
         let body: SessionDescription
         if let offer = call.remoteOffer {
@@ -1291,13 +1359,20 @@ public final class SIPAgent: @unchecked Sendable {
         var ok = SIPMessage.response(to: tx.request, code: 200, toTag: call.localTag)
         ok.add("Contact", contactHeader)
         ok.add("Allow", allowHeader)
+        ok.add("Supported", supportedHeader)
         ok.add("Content-Type", "application/sdp")
         ok.body = Data(body.text.utf8)
         respond(tx, ok)
         startOKRetransmission(call, ok: ok, destination: tx.source)
         call.info.phase = .active
         call.info.connectedAt = Date()
+        let replaced = call.replacing
+        call.replacing = nil
         emit(call)
+        if let replaced {
+            sendBye(replaced)
+            end(replaced, .transferred)
+        }
     }
 
     private func startOKRetransmission(_ call: SIPCall, ok: SIPMessage, destination: SocketAddress?) {
@@ -1400,9 +1475,16 @@ public final class SIPAgent: @unchecked Sendable {
             case .busy: status = "486 Busy Here"
             case .declined: status = "603 Decline"
             case .notFound: status = "404 Not Found"
+            case .notEncrypted, .incompatibleMedia: status = "488 Not Acceptable Here"
+            case .rejected(let code, let reason): status = "\(code) \(reason)"
             default: status = "487 Request Terminated"
             }
             notifyReferrer(of: call, status: status)
+        }
+        if let partner = call.transferPartner, partner.info.transfer == .inProgress, !partner.isEnded {
+            // They hung up, or have been connected already. If so, we'll still be told.
+            partner.info.transfer = .none
+            emit(partner)
         }
         call.removal = after(timer64T1) { [weak self] in
             self?.calls[call.id] = nil
@@ -1542,31 +1624,61 @@ public final class SIPAgent: @unchecked Sendable {
 
     private func transferInternal(_ call: SIPCall, to target: String) {
         guard call.info.phase == .active, let uri = targetURI(for: target) else { return }
+        call.transferPartner = nil
+        sendRefer(call, to: uri) { [weak self, weak call] in
+            guard let self, let call, !call.isEnded else { return }
+            self.completeTransfer(call)
+        }
+    }
+
+    private func transferInternal(_ call: SIPCall, toCall other: SIPCall) {
+        guard call !== other, call.info.phase == .active, other.info.phase == .active, let otherTag = other.remoteTag,
+              call.info.transfer != .inProgress, other.info.transfer != .inProgress else { return }
+        var uri = other.remoteAddress.uri
+        uri.headers = Replaces(callID: other.callID, toTag: otherTag, fromTag: other.localTag).uriHeader
+        call.transferPartner = other
+        sendRefer(call, to: uri) { [weak self, weak call] in
+            guard let self, let call, !call.isEnded else { return }
+            // Only the other call making way for theirs shows that they've been connected.
+            if other.isEnded { self.completeTransfer(call) } else { self.setTransfer(call, .failed("No response")) }
+        }
+    }
+
+    /// Asks the far end to call `uri`. The outcome arrives in a NOTIFY; `unanswered` runs if the server
+    /// accepts but never sends one.
+    private func sendRefer(_ call: SIPCall, to uri: SIPURI, unanswered: @escaping () -> Void) {
         var request = inDialogRequest(call, "REFER")
         request.add("Refer-To", "<\(uri)>")
         request.add("Referred-By", "<\(accountURI)>")
         request.add("Contact", contactHeader)
-        call.info.transfer = .inProgress
-        emit(call)
+        setTransfer(call, .inProgress)
         sendWithAuth(request, call: call) { [weak self, weak call] response in
             guard let self, let call, !call.isEnded else { return }
             guard let response, (200..<300).contains(response.statusCode) else {
-                call.info.transfer = .failed(response.map { "\($0.reasonPhrase) (\($0.statusCode))" } ?? "No response")
-                self.emit(call)
+                self.setTransfer(call, .failed(response.map { "\($0.reasonPhrase) (\($0.statusCode))" } ?? "No response"))
                 return
             }
-            // Wait for the final NOTIFY; complete anyway if the server never sends one.
-            call.transferTimer = self.after(10) { [weak self, weak call] in
-                guard let self, let call, !call.isEnded else { return }
-                self.completeTransfer(call)
-            }
+            guard call.info.transfer == .inProgress else { return } // the NOTIFY came first
+            call.transferTimer = self.after(10, unanswered)
+        }
+    }
+
+    /// Both calls of an attended transfer show how it's going.
+    private func setTransfer(_ call: SIPCall, _ state: TransferState) {
+        for call in [call, call.transferPartner].compactMap({ $0 }) where !call.isEnded {
+            call.info.transfer = state
+            emit(call)
         }
     }
 
     private func completeTransfer(_ call: SIPCall) {
         call.transferTimer?.cancel()
-        sendBye(call)
-        end(call, .transferred)
+        let partner = call.transferPartner
+        call.transferPartner = nil
+        for call in [call, partner].compactMap({ $0 }) where !call.isEnded {
+            sendBye(call)
+            end(call, .transferred)
+        }
     }
 
     private func handleRefer(_ request: SIPMessage, _ tx: ServerTransaction) {
@@ -1582,8 +1694,12 @@ public final class SIPAgent: @unchecked Sendable {
         sendReferNotify(call, status: "100 Trying", terminated: false)
         var target = referTo.uri
         target.headers = nil
-        if call.info.phase == .active && !call.localHold { setHoldInternal(call, true) }
-        startCall(id: UUID(), target: target.description, referrer: call)
+        if call.info.phase == .active && !call.localHold {
+            call.heldForTransfer = true
+            setHoldInternal(call, true)
+        }
+        startCall(id: UUID(), target: target.description, referrer: call,
+                  replaces: referTo.uri.headers.flatMap { Replaces(uriHeaders: $0) })
     }
 
     private func notifyReferrer(of call: SIPCall, status: String) {
@@ -1591,6 +1707,8 @@ public final class SIPAgent: @unchecked Sendable {
         call.referrer = nil
         guard !referrer.isEnded else { return }
         sendReferNotify(referrer, status: status, terminated: true)
+        if call.isEnded, referrer.heldForTransfer { setHoldInternal(referrer, false) }
+        referrer.heldForTransfer = false
     }
 
     private func sendReferNotify(_ call: SIPCall, status: String, terminated: Bool) {
@@ -1615,13 +1733,12 @@ public final class SIPAgent: @unchecked Sendable {
             respond(tx, code: 200)
             let firstLine = request.bodyText.split(whereSeparator: \.isNewline).first ?? ""
             let parts = firstLine.split(separator: " ")
-            if parts.count >= 2, let status = Int(parts[1]), !call.isEnded {
+            if parts.count >= 2, let status = Int(parts[1]) {
                 if (200..<300).contains(status) {
                     completeTransfer(call)
                 } else if status >= 300 {
                     call.transferTimer?.cancel()
-                    call.info.transfer = .failed(parts.dropFirst(2).joined(separator: " ") + " (\(status))")
-                    emit(call)
+                    setTransfer(call, .failed(parts.dropFirst(2).joined(separator: " ") + " (\(status))"))
                 }
             }
             return
@@ -1711,6 +1828,7 @@ public final class SIPAgent: @unchecked Sendable {
     // MARK: - Events
 
     private func emit(_ call: SIPCall) {
+        guard call.replacing == nil else { return }
         let info = call.info
         let events = self.events
         DispatchQueue.main.async { events(.callUpdated(info)) }

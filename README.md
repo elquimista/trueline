@@ -2,7 +2,7 @@
 
 A fast, native, lightweight SIP softphone for macOS: audio calls and text messaging, with no Qt, no Electron and no third-party code. The whole app is about **4.5 MB** and is built on Apple frameworks only.
 
-- **Calls:** make and receive calls; hold, resume, mute, DTMF keypad, blind transfer, call waiting with swap, early media and ringback.
+- **Calls:** make and receive calls; hold, resume, mute, DTMF keypad, transfer (right away, or after talking to the other person first), call waiting with swap, early media and ringback.
 - **Audio:** Opus (HD voice) and G.711 μ-law/A-law, Apple voice processing (echo cancellation, noise suppression, gain control), an adaptive jitter buffer with loss concealment, and DSCP-marked RTP.
 - **Messaging:** SIP `MESSAGE` texting in both directions, including CPIM, delivery status, retry, and notification banners with inline reply.
 - **Accounts:** several accounts at once, UDP/TCP/TLS, DNS SRV, digest auth (MD5 and SHA-256), NAT detection with contact rewrite, keep-alives, auto-reconnect on network change and wake, optional STUN, and passwords stored in the Keychain.
@@ -119,12 +119,12 @@ The microphone is open only while a call needs it, or while you test it in Setti
 
 ## Status and roadmap
 
-The project has 51 tests, including end-to-end flows between two agents through a digest-authenticating proxy: registration, calls with two-way Opus RTP, hold/resume, DTMF, mute, cancel, decline, unknown number, two-way texting and blind transfer. Encrypted calls are tested the same way, with hold/resume, fallback to plain audio and refusal when encryption is required, and the encryption itself is checked against the RFC 3711 test vectors.
+The project has 59 tests, including end-to-end flows between two agents through a digest-authenticating proxy: registration, calls with two-way Opus RTP, hold/resume, DTMF, mute, cancel, decline, unknown number, two-way texting, and blind and attended transfer. Encrypted calls are tested the same way, with hold/resume, fallback to plain audio and refusal when encryption is required, and the encryption itself is checked against the RFC 3711 test vectors.
 
 Not done yet, in rough priority order:
 
-1. **Interop testing** against your provider(s), Asterisk/FreePBX and FreeSWITCH, including encrypted calls, which haven't been tried with a real provider yet. Use the SIP log (⌥⌘L) to diagnose anything that doesn't connect.
+1. **Interop testing** against your provider(s), Asterisk/FreePBX and FreeSWITCH, including encrypted calls and attended transfer, which haven't been tried with a real provider yet. Use the SIP log (⌥⌘L) to diagnose anything that doesn't connect.
 2. **ICE** for difficult NATs, and IPv6 for UDP signalling and media (TCP/TLS already handle IPv6).
 3. **Texting through provider APIs:** for providers that only offer SMS over HTTP (Twilio, Telnyx, Bandwidth). The messaging layer is ready for this.
-4. Attended transfer, conferencing, call recording, SUBSCRIBE for voicemail (MWI) when the server doesn't send it unsolicited, and PRACK (100rel).
+4. Conferencing, call recording, SUBSCRIBE for voicemail (MWI) when the server doesn't send it unsolicited, and PRACK (100rel).
 5. A notarized release, signed with a Developer ID.

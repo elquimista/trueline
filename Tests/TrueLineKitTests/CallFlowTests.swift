@@ -171,18 +171,24 @@ final class CallFlowTests: XCTestCase {
         }
     }
 
-    func testBlindTransfer() throws {
-        // Alice calls Bob, Bob transfers Alice to Carol.
-        let carolLog = Recorder()
+    /// A third person, who signs out again after the test.
+    private func addCarol(encryption: MediaEncryption? = nil) -> (SIPAgent, Recorder) {
+        let log = Recorder()
         server.passwords["carol"] = "c4rol"
-        let carol = makeAgent("carol", "c4rol", recorder: carolLog)
-        carol.start()
-        defer {
+        let carol = makeAgent("carol", "c4rol", recorder: log, encryption: encryption)
+        addTeardownBlock { [self] in
             let done = expectation(description: "carol stopped")
             carol.stop { done.fulfill() }
             wait(for: [done], timeout: 5)
         }
-        waitUntil { carolLog.registration == .registered }
+        carol.start()
+        waitUntil { log.registration == .registered }
+        return (carol, log)
+    }
+
+    func testBlindTransfer() throws {
+        // Alice calls Bob, Bob transfers Alice to Carol.
+        let (carol, carolLog) = addCarol()
 
         let callID = alice.call("bob")
         waitUntil { self.bobLog.incoming.count == 1 }
@@ -196,6 +202,174 @@ final class CallFlowTests: XCTestCase {
         waitUntil { self.bobLog.calls[bobCall]?.phase == .ended(.transferred) }
         let transferred = aliceLog.calls.values.first { $0.transferredFrom == callID }
         XCTAssertEqual(transferred?.phase, .active)
+    }
+
+    // MARK: Attended transfer
+
+    private struct Consultation {
+        var carol: SIPAgent
+        var carolLog: Recorder
+        /// Alice's call to Bob, as each of them sees it.
+        var alice: UUID, bobAlice: UUID
+        /// Bob's call to Carol, as each of them sees it.
+        var bobCarol: UUID, carol1: UUID
+    }
+
+    /// Alice calls Bob, who puts her on hold and talks to Carol.
+    private func consult(carolEncryption: MediaEncryption? = nil) throws -> Consultation {
+        let (carol, carolLog) = addCarol(encryption: carolEncryption)
+        let first = try connect()
+        bob.setHold(first.bob, true)
+        waitUntil { self.aliceLog.calls[first.alice]?.isRemoteOnHold == true }
+        let second = bob.call("carol")
+        waitUntil { carolLog.incoming.count == 1 }
+        let carolCall = try XCTUnwrap(carolLog.incoming.first).id
+        carol.answer(carolCall)
+        waitUntil { self.bobLog.calls[second]?.phase == .active && carolLog.calls[carolCall]?.phase == .active }
+        return Consultation(carol: carol, carolLog: carolLog, alice: first.alice, bobAlice: first.bob, bobCarol: second, carol1: carolCall)
+    }
+
+    /// Checks that Bob is out and Alice and Carol can hear each other, and returns their new calls.
+    @discardableResult
+    private func checkConnected(_ c: Consultation, file: StaticString = #filePath, line: UInt = #line) throws -> (alice: CallInfo, carol: CallInfo) {
+        waitUntil(file: file, line: line) {
+            self.bobLog.calls[c.bobAlice]?.phase.isEnded == true && self.bobLog.calls[c.bobCarol]?.phase.isEnded == true
+                && self.aliceLog.calls[c.alice]?.phase.isEnded == true && c.carolLog.calls[c.carol1]?.phase.isEnded == true
+        }
+        let newAlice = try XCTUnwrap(aliceLog.calls.values.first { $0.transferredFrom == c.alice }, file: file, line: line)
+        let newCarol = try XCTUnwrap(c.carolLog.calls.values.first { $0.transferredFrom == c.carol1 }, file: file, line: line)
+        XCTAssertEqual(newAlice.phase, .active, file: file, line: line)
+        XCTAssertEqual(newCarol.phase, .active, file: file, line: line)
+        XCTAssertEqual(aliceLog.incoming.count + c.carolLog.incoming.count, 1, "nobody's phone rings again", file: file, line: line)
+        return (newAlice, newCarol)
+    }
+
+    private func waitForAudio(alice aliceCall: UUID, carol: SIPAgent, _ carolCall: UUID, file: StaticString = #filePath, line: UInt = #line) {
+        waitUntil(file: file, line: line) {
+            (self.alice.quality(for: aliceCall)?.packetsReceived ?? 0) > 25 && (carol.quality(for: carolCall)?.packetsReceived ?? 0) > 25
+        }
+    }
+
+    func testAttendedTransfer() throws {
+        let c = try consult()
+        bob.transfer(c.bobAlice, toCall: c.bobCarol)
+        let new = try checkConnected(c)
+        XCTAssertEqual(new.alice.remoteUser, "carol")
+        XCTAssertEqual(new.carol.remoteUser, "alice")
+        XCTAssertEqual(bobLog.calls[c.bobAlice]?.phase, .ended(.transferred))
+        XCTAssertEqual(c.carolLog.calls[c.carol1]?.phase, .ended(.transferred))
+        waitForAudio(alice: new.alice.id, carol: c.carol, new.carol.id)
+        XCTAssertTrue(server.messages.contains { $0.isRequest && $0.method == "INVITE" && $0.header("Supported") == "replaces" })
+    }
+
+    /// The other way around: the person Bob called is the one asked to call the first caller.
+    func testAttendedTransferFromTheSecondCall() throws {
+        let c = try consult()
+        bob.transfer(c.bobCarol, toCall: c.bobAlice)
+        waitUntil { self.bobLog.calls[c.bobAlice]?.phase.isEnded == true && self.bobLog.calls[c.bobCarol]?.phase.isEnded == true }
+        let new = try checkConnected(c)
+        XCTAssertEqual(new.alice.direction, .incoming)
+        waitForAudio(alice: new.alice.id, carol: c.carol, new.carol.id)
+    }
+
+    func testAttendedTransferKeepsMuteAndHold() throws {
+        let c = try consult()
+        c.carol.setMuted(c.carol1, true)
+        c.carol.setHold(c.carol1, true)
+        waitUntil { self.bobLog.calls[c.bobCarol]?.isRemoteOnHold == true }
+        bob.transfer(c.bobAlice, toCall: c.bobCarol)
+        let new = try checkConnected(c)
+        XCTAssertTrue(new.carol.isMuted)
+        XCTAssertTrue(new.carol.isOnHold)
+        XCTAssertTrue(new.alice.isRemoteOnHold)
+        c.carol.setHold(new.carol.id, false)
+        waitUntil { self.aliceLog.calls[new.alice.id]?.isRemoteOnHold == false }
+        XCTAssertEqual(c.carolLog.calls[new.carol.id]?.isMuted, true)
+    }
+
+    func testAttendedTransferStaysEncrypted() throws {
+        use(alice: .required, bob: .required)
+        let c = try consult(carolEncryption: .required)
+        bob.transfer(c.bobAlice, toCall: c.bobCarol)
+        let new = try checkConnected(c)
+        XCTAssertTrue(new.alice.isEncrypted && new.carol.isEncrypted)
+        waitForAudio(alice: new.alice.id, carol: c.carol, new.carol.id)
+        XCTAssertTrue(server.sessionDescriptions.allSatisfy { !$0.contains("RTP/AVP") })
+        // Alice and Bob, Bob and Carol, Alice and Carol: no key is used in more than one call.
+        var callsByKey: [Data: Set<String>] = [:]
+        for message in server.messages where message.hasSDP {
+            let key = try XCTUnwrap(SessionDescription(parsing: message.bodyText)?.media.first?.crypto.first?.key.key)
+            callsByKey[key, default: []].insert(try XCTUnwrap(message.callID))
+        }
+        XCTAssertEqual(Set(callsByKey.values.flatMap { $0 }).count, 3)
+        XCTAssertTrue(callsByKey.values.allSatisfy { $0.count == 1 })
+    }
+
+    /// Carol insists on encryption, which Alice doesn't have, so they can't be connected.
+    func testFailedAttendedTransferKeepsBothCalls() throws {
+        use(alice: .off, bob: .whenAvailable)
+        let c = try consult(carolEncryption: .required)
+        bob.transfer(c.bobAlice, toCall: c.bobCarol)
+        waitUntil { self.bobLog.calls[c.bobAlice]?.transfer == .failed("Not Acceptable Here (488)") }
+        XCTAssertEqual(bobLog.calls[c.bobCarol]?.transfer, .failed("Not Acceptable Here (488)"))
+        XCTAssertEqual(bobLog.calls[c.bobAlice]?.phase, .active)
+        XCTAssertEqual(bobLog.calls[c.bobCarol]?.phase, .active)
+        XCTAssertEqual(c.carolLog.calls.count, 1, "Carol doesn't see a missed call")
+
+        // Bob can go back to Alice, who was put on hold to follow the transfer.
+        bob.setHold(c.bobCarol, true)
+        bob.setHold(c.bobAlice, false)
+        waitUntil {
+            self.aliceLog.calls[c.alice].map { !$0.isOnHold && !$0.isRemoteOnHold } == true
+                && self.bobLog.calls[c.bobAlice].map { !$0.isOnHold && !$0.isRemoteOnHold } == true
+        }
+        waitForAudio(c.alice, c.bobAlice)
+        XCTAssertEqual(c.carolLog.calls[c.carol1]?.phase, .active)
+    }
+
+    /// Only someone who knows the details of a live call can take it over.
+    func testRefusesToReplaceOtherCalls() throws {
+        let call = try connect()
+        let answer = try XCTUnwrap(server.messages.last { !$0.isRequest && $0.statusCode == 200 && $0.cseq?.method == "INVITE" })
+        let (id, bobTag, aliceTag) = (try XCTUnwrap(answer.callID), try XCTUnwrap(answer.to?.tag), try XCTUnwrap(answer.from?.tag))
+        let bobAddress = try XCTUnwrap(server.address(of: "bob"))
+
+        let stranger = try UDPSocket(port: 0)
+        defer { stranger.close() }
+        let lock = NSLock()
+        var replies: [String: Int] = [:]
+        stranger.startReceiving(on: DispatchQueue(label: "stranger")) { bytes, _ in
+            guard let reply = SIPMessage.parse(Data(bytes)), !reply.isRequest, reply.statusCode > 100, let id = reply.callID else { return }
+            lock.withLock { replies[id] = reply.statusCode }
+        }
+        func reply(to replaces: String...) -> Int? {
+            let here = "127.0.0.1:\(stranger.localPort)", newID = Random.callID()
+            var invite = SIPMessage(method: "INVITE", uri: "sip:bob@\(bobAddress)")
+            invite.add("Via", "SIP/2.0/UDP \(here);branch=\(Random.branch())")
+            invite.add("From", "<sip:mallory@\(here)>;tag=m")
+            invite.add("To", "<sip:bob@127.0.0.1>")
+            invite.add("Call-ID", newID)
+            invite.add("CSeq", "1 INVITE")
+            invite.add("Contact", "<sip:mallory@\(here)>")
+            for value in replaces { invite.add("Replaces", value) }
+            stranger.send(invite.serialized(), to: bobAddress)
+            waitUntil { lock.withLock { replies[newID] } != nil }
+            return lock.withLock { replies[newID] }
+        }
+        XCTAssertEqual(reply(to: "someone-else;to-tag=\(bobTag);from-tag=\(aliceTag)"), 481)
+        XCTAssertEqual(reply(to: "\(id);to-tag=\(bobTag);from-tag=guess"), 481)
+        XCTAssertEqual(reply(to: "\(id);to-tag=\(aliceTag);from-tag=\(bobTag)"), 481, "the tags are the wrong way around")
+        XCTAssertEqual(reply(to: "\(id);to-tag=\(bobTag);from-tag=\(aliceTag);early-only"), 486)
+        XCTAssertEqual(reply(to: "\(id)"), 400)
+        XCTAssertEqual(reply(to: "\(id);to-tag=\(bobTag);from-tag=\(aliceTag)", "\(id);to-tag=\(bobTag);from-tag=\(aliceTag)"), 400)
+        XCTAssertEqual(bobLog.calls[call.bob]?.phase, .active)
+        waitForAudio(call.alice, call.bob)
+
+        alice.hangup(call.alice)
+        waitUntil { self.bobLog.calls[call.bob]?.phase.isEnded == true }
+        XCTAssertEqual(reply(to: "\(id);to-tag=\(bobTag);from-tag=\(aliceTag)"), 603)
+        XCTAssertEqual(bobLog.incoming.count, 1)
+        XCTAssertEqual(bobLog.calls.count, 1)
     }
 
     // MARK: Encrypted audio

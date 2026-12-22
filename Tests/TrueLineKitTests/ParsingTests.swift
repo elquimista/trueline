@@ -2,6 +2,23 @@
 import XCTest
 
 final class ParsingTests: XCTestCase {
+    func testReplaces() throws {
+        // The example in RFC 3891, and the way a transfer carries it (RFC 5589).
+        let value = try XCTUnwrap(Replaces("98732@sip.example.com ;from-tag=r33th4x0r ;to-tag=ff87ff"))
+        XCTAssertEqual(value, Replaces(callID: "98732@sip.example.com", toTag: "ff87ff", fromTag: "r33th4x0r"))
+        XCTAssertEqual(value.uriHeader, "Replaces=98732%40sip.example.com%3Bto-tag%3Dff87ff%3Bfrom-tag%3Dr33th4x0r")
+        let address = try XCTUnwrap(NameAddr("<sip:carol@example.com?\(value.uriHeader)&Require=replaces>"))
+        XCTAssertEqual(address.uri.headers.flatMap { Replaces(uriHeaders: $0) }, value)
+        XCTAssertEqual(address.uri.user, "carol")
+        XCTAssertEqual(Replaces("a;to-tag=b;from-tag=c;early-only")?.earlyOnly, true)
+
+        XCTAssertNil(Replaces("a"))
+        XCTAssertNil(Replaces("a;to-tag=b"))
+        XCTAssertNil(Replaces(";to-tag=b;from-tag=c"))
+        XCTAssertNil(Replaces(uriHeaders: "Subject=hello"))
+        XCTAssertNil(Replaces(uriHeaders: "Replaces=a%0D%0AX-Evil:%201%3Bto-tag%3Db%3Bfrom-tag%3Dc"), "can't add headers of its own")
+    }
+
     func testParsesRequestWithCompactAndFoldedHeaders() throws {
         let raw = """
         INVITE sip:bob@example.com SIP/2.0\r
@@ -125,6 +142,18 @@ final class ParsingTests: XCTestCase {
 }
 
 final class SDPTests: XCTestCase {
+    /// Whoever changes a call while we have them on hold must still be told so.
+    func testAnswersSayWhenWeAreHolding() throws {
+        for (theirs, held, free) in [("sendrecv", "sendonly", "sendrecv"), ("sendonly", "inactive", "recvonly"), ("inactive", "inactive", "inactive")] {
+            let offer = try XCTUnwrap(SessionDescription(parsing: "v=0\r\no=- 1 1 IN IP4 1.2.3.4\r\ns=-\r\nc=IN IP4 1.2.3.4\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\na=\(theirs)\r\n"))
+            for (holding, expected) in [(true, held), (false, free)] {
+                let answer = SDPNegotiator.answer(to: offer, sessionID: 1, version: 1, address: "5.6.7.8", port: 6000, codecs: [.pcmu],
+                                                  localHold: holding)
+                XCTAssertEqual(answer?.0.media[0].direction?.rawValue, expected, "\(theirs), holding: \(holding)")
+            }
+        }
+    }
+
     func testOfferAnswerPicksOffererPreferenceAndDTMF() throws {
         let offer = SDPNegotiator.offer(sessionID: 1, version: 1, address: "10.0.0.1", port: 4000,
                                         codecs: [.opus, .pcmu, .pcma], direction: .sendrecv)

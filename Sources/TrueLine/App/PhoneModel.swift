@@ -288,6 +288,7 @@ final class PhoneModel {
             if info.phase.isEnded { record(info) }
             return
         }
+        let previous = calls.first { $0.id == info.id }?.phase
         upsert(info)
         if case .ended = info.phase {
             record(info)
@@ -300,10 +301,10 @@ final class PhoneModel {
                 if self.focusedCallID == id { self.focusedCallID = self.calls.first(where: { !$0.phase.isEnded })?.id }
                 self.updateStatsTimer()
             }
-        } else if info.direction == .outgoing, focusedCallID == nil || !calls.contains(where: { $0.id == focusedCallID }) {
+        } else if info.direction == .outgoing ? previous == nil : info.phase == .active && previous != .active && !info.isOnHold {
+            // A call comes to the front when it's dialed or answered, not whenever something about it changes.
             focusedCallID = info.id
         }
-        if info.phase == .active, info.direction == .incoming { focusedCallID = info.id }
         updateRinging()
         updateStatsTimer()
     }
@@ -466,6 +467,19 @@ final class PhoneModel {
     func transfer(_ id: UUID, to target: String) {
         guard let info = calls.first(where: { $0.id == id }), !target.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         agent(for: info)?.transfer(id, to: target)
+    }
+
+    /// Connects the far ends of two calls and leaves them to it.
+    func transfer(_ id: UUID, toCall other: UUID) {
+        guard let info = calls.first(where: { $0.id == id }) else { return }
+        agent(for: info)?.transfer(id, toCall: other)
+    }
+
+    /// The call that one in the background can be handed over to. They need to be on the same phone service.
+    func transferPartner(for call: CallInfo) -> CallInfo? {
+        guard let front = focusedCall, front.id != call.id, front.accountID == call.accountID,
+              !front.phase.isEnded, call.phase == .active else { return nil }
+        return front
     }
 
     private func holdActiveCalls(except id: UUID?) {
