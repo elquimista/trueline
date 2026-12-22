@@ -33,8 +33,6 @@ struct RecentPerson: Identifiable, Equatable {
                          name: (_ peer: String, _ peerName: String?) -> String) -> [RecentPerson] {
         let query = query.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return [] }
-        let digits = query.filter(\.isNumber)
-        let looksLikeNumber = !digits.isEmpty && !query.contains(where: \.isLetter)
 
         let texted = conversations.map { (account: $0.accountID, peer: $0.peer, name: $0.peerName, date: $0.lastMessage.date, call: false) }
         let called = history.map { (account: $0.accountID, peer: $0.remoteUser, name: $0.remoteName, date: $0.startedAt, call: true) }
@@ -43,10 +41,7 @@ struct RecentPerson: Identifiable, Equatable {
         for person in (texted + called).sorted(by: { $0.date > $1.date }) {
             guard !withheld.contains(person.peer.lowercased()), seen.insert(PhoneNumber.matchKey(person.peer)).inserted else { continue }
             let shown = name(person.peer, person.name)
-            let matches = looksLikeNumber
-                ? person.peer.filter(\.isNumber).contains(digits)
-                : shown.localizedCaseInsensitiveContains(query) || person.peer.localizedCaseInsensitiveContains(query)
-            guard matches else { continue }
+            guard MessageSearch.person(shown, number: person.peer, matches: query) else { continue }
             found.append(RecentPerson(accountID: person.account, peer: person.peer, name: shown, date: person.date, wasCall: person.call))
             if found.count == limit { break }
         }

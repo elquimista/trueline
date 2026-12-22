@@ -98,6 +98,68 @@ final class MessageTests: XCTestCase {
         XCTAssertEqual(find("ma")[0].lastContact(now: now), "called today")
     }
 
+    func testSearchFindsEveryText() {
+        var texts = [message("+14155550123", ago: 9000, name: "Dana Reed"), message("+14155550123", ago: 50, name: "Dana Reed"),
+                     message("+16465550182", ago: 400, out: true), message("+16465550182", ago: 10)]
+        for (i, text) in ["The STAIRS are being painted", "Thanks", "Meet me by the stairs", "See you, Dana"].enumerated() { texts[i].text = text }
+        let conversations = [Conversation(id: texts[1].conversationKey, accountID: account, peer: "+14155550123", peerName: "Dana Reed",
+                                          lastMessage: texts[1], unreadCount: 0, hasReceived: true)]
+        func search(_ query: String, limit: Int = 200) -> MessageSearch {
+            MessageSearch(query, conversations: conversations, messages: texts, limit: limit) { $0.peerName ?? $0.peer }
+        }
+        XCTAssertEqual(search("stairs").messages.map(\.id), [texts[2].id, texts[0].id], "older texts too, latest first")
+        XCTAssertTrue(search("stairs").conversations.isEmpty)
+        XCTAssertEqual(search("dana").conversations.count, 1)
+        XCTAssertEqual(search("dana").messages.map(\.id), [texts[3].id])
+        XCTAssertEqual(search("(415) 555").conversations.count, 1)
+        XCTAssertTrue(search("elevator").isEmpty)
+        let limited = search("stairs", limit: 1)
+        XCTAssertEqual(limited.messages.map(\.id), [texts[2].id])
+        XCTAssertEqual(limited.messageCount, 2)
+    }
+
+    func testSearchMatchesPeople() {
+        func matches(_ query: String, _ number: String = "+14155550123", name: String = "Zoë Reed") -> Bool {
+            MessageSearch.person(name, number: number, matches: query)
+        }
+        for query in ["zoe", "REED", "(415) 555", "415-555-0123", "+1 (415) 555-0123", "5550123"] { XCTAssertTrue(matches(query), query) }
+        XCTAssertTrue(matches("rec", "reception"))
+        XCTAssertTrue(matches("2", "+14155550199", name: "Line 2"))
+        for query in ["dana", "646", "apt 415"] { XCTAssertFalse(matches(query), query) }
+    }
+
+    func testMarksWhatWasSearchedFor() {
+        func found(_ query: String, _ text: String) -> [String] { MessageSearch.ranges(of: query, in: text).map { String(text[$0]) } }
+        XCTAssertEqual(found("on", "On the phone, not online"), ["On", "on", "on"])
+        XCTAssertEqual(found("cafe", "Café 🙂 or CAFE"), ["Café", "CAFE"])
+        XCTAssertEqual(found("I'll", "🙂 I’ll go, then I'll call"), ["I’ll", "I'll"])
+        XCTAssertEqual(found("“hi”", "She said \"Hi\""), ["\"Hi\""])
+        XCTAssertEqual(found("bye", "Hi"), [])
+
+        XCTAssertEqual(MessageSearch.snippet("Take the\nstairs", around: "stairs"), "Take the stairs")
+        let long = "The elevator in the main building is out until Friday, so please take the stairs on the left."
+        let snippet = MessageSearch.snippet(long, around: "stairs")
+        XCTAssertTrue(snippet.hasPrefix("…"), snippet)
+        XCTAssertTrue(snippet.hasSuffix("take the stairs on the left."), snippet)
+        XCTAssertLessThan(snippet.count, 60)
+        XCTAssertTrue(MessageSearch.snippet(String(repeating: "a", count: 90) + "b", around: "b").hasSuffix("ab"))
+    }
+
+    func testSearchIsQuickWithManyTexts() {
+        let texts = (0..<10_000).map { i in
+            var text = message("+1415555\(1000 + i % 60)", ago: Double(i) * 60)
+            text.text = "Text number \(i), about the meeting on Thursday and what to bring"
+            return text
+        }
+        for query in ["e", "number 77", "it’s", "nothing like it"] {
+            let start = ContinuousClock.now
+            _ = MessageSearch(query, conversations: [], messages: texts) { $0.peer }
+            let time = ContinuousClock.now - start
+            print("SEARCH '\(query)': \(time)")
+            XCTAssertLessThan(time, .seconds(1), query)
+        }
+    }
+
     func testDraftsStayWithTheirConversation() throws {
         var drafts = Drafts()
         drafts["a"] = "half-written"

@@ -41,6 +41,7 @@ struct TrueLineCommands: Commands {
     var model: PhoneModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @FocusedValue(\.find) private var find
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
@@ -61,6 +62,12 @@ struct TrueLineCommands: Commands {
                 model.startConversation(with: "")
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
+        }
+
+        CommandGroup(after: .textEditing) {
+            Button("Find") { find?() }
+                .keyboardShortcut("f")
+                .disabled(find == nil)
         }
 
         CommandMenu("Call") {

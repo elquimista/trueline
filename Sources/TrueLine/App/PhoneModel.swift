@@ -39,8 +39,18 @@ final class PhoneModel {
         didSet { UserDefaults.standard.set(section.rawValue, forKey: "lastSection") }
     }
     var selectedConversation: String? {
-        didSet { if selectedConversation != oldValue { keptUnread = nil } }
+        didSet {
+            guard selectedConversation != oldValue else { return }
+            keptUnread = nil
+            foundMessage = nil
+        }
     }
+    /// The message opened from a search, and what was searched for.
+    struct FoundMessage: Equatable {
+        var id: UUID
+        var query: String
+    }
+    var foundMessage: FoundMessage?
     /// The open conversation was marked as unread, so looking at it doesn't count until it's opened again.
     private var keptUnread: String?
     var dialText = ""
@@ -595,6 +605,17 @@ final class PhoneModel {
             }
         }
         return map.values.sorted { $0.lastMessage.date > $1.lastMessage.date }
+    }
+
+    func searchMessages(_ query: String) -> MessageSearch {
+        MessageSearch(query, conversations: conversations, messages: messages) { displayName(for: $0.peer, name: $0.peerName) }
+    }
+
+    /// Opens the conversation at this message.
+    func show(_ message: ChatMessage, foundWith query: String) {
+        composingNewMessage = false
+        selectedConversation = message.conversationKey
+        foundMessage = FoundMessage(id: message.id, query: query)
     }
 
     func messages(in key: String) -> [ChatMessage] {

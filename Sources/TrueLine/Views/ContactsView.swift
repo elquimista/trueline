@@ -4,6 +4,7 @@ import TrueLineKit
 struct ContactsView: View {
     @Environment(PhoneModel.self) private var model
     @State private var search = ""
+    @State private var searching = false
     @State private var selection: String?
 
     var body: some View {
@@ -67,7 +68,8 @@ struct ContactsView: View {
             }
         }
         .navigationTitle("Contacts")
-        .searchable(text: $search, placement: .toolbar, prompt: "Search Contacts")
+        .searchable(text: $search, isPresented: $searching, placement: .toolbar, prompt: "Search Contacts")
+        .focusedSceneValue(\.find) { searching = true }
     }
 
     private var filtered: [PhoneContact] {

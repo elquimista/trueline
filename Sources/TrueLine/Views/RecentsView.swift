@@ -6,6 +6,7 @@ struct RecentsView: View {
     @State private var filter = Filter.all
     @State private var selection = Set<UUID>()
     @State private var search = ""
+    @State private var searching = false
     @State private var confirmingClear = false
 
     enum Filter: String, CaseIterable, Identifiable {
@@ -43,7 +44,8 @@ struct RecentsView: View {
             }
         }
         .navigationTitle("Recents")
-        .searchable(text: $search, placement: .toolbar, prompt: "Search")
+        .searchable(text: $search, isPresented: $searching, placement: .toolbar, prompt: "Search")
+        .focusedSceneValue(\.find) { searching = true }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("Show", selection: $filter) {
@@ -77,8 +79,8 @@ struct RecentsView: View {
         model.history.filter { record in
             (filter == .all || record.isMissed)
                 && (search.isEmpty
-                    || model.displayName(for: record.remoteUser, name: record.remoteName).localizedCaseInsensitiveContains(search)
-                    || record.remoteUser.contains(search))
+                    || MessageSearch.person(model.displayName(for: record.remoteUser, name: record.remoteName),
+                                            number: record.remoteUser, matches: search))
         }
     }
 

@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import TrueLineKit
 
 /// Finds what can be clicked in a text: web and mail addresses, and phone numbers.
@@ -57,5 +57,14 @@ enum MessageText {
             result[range].underlineStyle = .single
         }
         return result
+    }
+
+    /// Marks what was searched for.
+    static func highlight(_ query: String, in text: String, of result: inout AttributedString, color: Color, textColor: Color? = nil) {
+        for range in MessageSearch.ranges(of: query, in: text) {
+            guard let range = Range(range, in: result) else { continue }
+            result[range].backgroundColor = color
+            if let textColor { result[range].foregroundColor = textColor }
+        }
     }
 }

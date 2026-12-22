@@ -9,7 +9,8 @@ struct MessagesView: View {
         HSplitView {
             ConversationList()
                 .frame(minWidth: 220, idealWidth: 260, maxWidth: 300)
-            Group {
+            // Not a Group: the split view would see a new pane for each conversation, and reset the widths.
+            ZStack {
                 if model.composingNewMessage {
                     NewMessageView()
                 } else if let key = model.selectedConversation, model.conversations.contains(where: { $0.id == key }) {
@@ -56,42 +57,25 @@ struct MessagesView: View {
 private struct ConversationList: View {
     @Environment(PhoneModel.self) private var model
     @State private var search = ""
+    @State private var searchFocus = 0
     @State private var deleting: Conversation?
 
+    private var query: String { search.trimmingCharacters(in: .whitespaces) }
+
     var body: some View {
-        @Bindable var model = model
         VStack(spacing: 0) {
-            TextField("Search", text: $search)
-                .textFieldStyle(.roundedBorder)
+            SearchField(text: $search, focus: searchFocus)
                 .padding(10)
-            List(selection: Binding(get: { model.selectedConversation }, set: { key in
-                model.selectedConversation = key
-                if key != nil { model.composingNewMessage = false }
-            })) {
-                ForEach(filtered) { conversation in
-                    ConversationRow(conversation: conversation)
-                        .tag(conversation.id)
-                        .contextMenu {
-                            if conversation.unreadCount > 0 {
-                                Button("Mark as Read") { model.markRead(conversation.id) }
-                            } else if conversation.hasReceived {
-                                Button("Mark as Unread") { model.markUnread(conversation.id) }
-                            }
-                            Button("Call") { model.call(conversation.peer, from: conversation.accountID) }
-                            Divider()
-                            Button("Delete Conversation…", role: .destructive) { deleting = conversation }
-                        }
-                }
-            }
-            .listStyle(.inset(alternatesRowBackgrounds: false))
-            .overlay {
-                if model.conversations.isEmpty {
-                    Text("No messages yet")
-                        .foregroundStyle(.secondary)
-                        .font(.system(size: 12))
-                }
-            }
+            if query.isEmpty { conversations } else { results(model.searchMessages(query)) }
         }
+        .focusedSceneValue(\.find) { searchFocus += 1 }
+        .onChange(of: query) {
+            // Keep the message they opened marked while it still matches.
+            guard let found = model.foundMessage else { return }
+            let matches = !query.isEmpty && model.messages.contains { $0.id == found.id && MessageSearch.contains(query, in: $0.text) }
+            model.foundMessage = matches ? .init(id: found.id, query: query) : nil
+        }
+        .onDisappear { model.foundMessage = nil }
         .alert("Delete this conversation?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                presenting: deleting) { conversation in
             Button("Delete", role: .destructive) { model.deleteConversation(conversation.id) }
@@ -101,25 +85,106 @@ private struct ConversationList: View {
         }
     }
 
-    private var filtered: [Conversation] {
-        guard !search.isEmpty else { return model.conversations }
-        return model.conversations.filter {
-            model.displayName(for: $0.peer, name: $0.peerName).localizedCaseInsensitiveContains(search)
-                || $0.peer.contains(search)
-                || $0.lastMessage.text.localizedCaseInsensitiveContains(search)
+    private var conversations: some View {
+        List(selection: Binding(get: { model.selectedConversation }, set: { key in
+            model.selectedConversation = key
+            if key != nil { model.composingNewMessage = false }
+        })) {
+            ForEach(model.conversations) { conversation in
+                ConversationRow(conversation: conversation)
+                    .tag(conversation.id)
+                    .contextMenu { menu(for: conversation) }
+            }
         }
+        .listStyle(.inset(alternatesRowBackgrounds: false))
+        .overlay {
+            if model.messages.isEmpty {
+                Text("No messages yet")
+                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+            }
+        }
+    }
+
+    private enum Result: Hashable {
+        case conversation(String)
+        case message(UUID)
+    }
+
+    private func results(_ found: MessageSearch) -> some View {
+        List(selection: Binding(get: {
+            model.foundMessage.map { .message($0.id) } ?? model.selectedConversation.map { .conversation($0) }
+        }, set: { (result: Result?) in
+            switch result {
+            case .conversation(let key):
+                model.composingNewMessage = false
+                model.selectedConversation = key
+                model.foundMessage = nil
+            case .message(let id):
+                if let message = found.messages.first(where: { $0.id == id }) { model.show(message, foundWith: query) }
+            case nil: break // The selected row stopped matching. Leave the conversation open.
+            }
+        })) {
+            if !found.conversations.isEmpty {
+                Section("Conversations") {
+                    ForEach(found.conversations) { conversation in
+                        ConversationRow(conversation: conversation)
+                            .tag(Result.conversation(conversation.id))
+                            .contextMenu { menu(for: conversation) }
+                    }
+                }
+            }
+            if !found.messages.isEmpty {
+                Section(title(for: found)) {
+                    ForEach(found.messages) { message in
+                        if let conversation = found.conversationsByKey[message.conversationKey] {
+                            ConversationRow(conversation: conversation, found: message, query: query)
+                                .tag(Result.message(message.id))
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.inset(alternatesRowBackgrounds: false))
+        .overlay {
+            if found.isEmpty { Text("No results").foregroundStyle(.secondary) }
+        }
+    }
+
+    private func title(for found: MessageSearch) -> String {
+        if found.messageCount > found.messages.count {
+            return "Latest \(found.messages.count) of \(found.messageCount.formatted()) messages"
+        }
+        return found.messageCount == 1 ? "1 message" : "\(found.messageCount) messages"
+    }
+
+    @ViewBuilder
+    private func menu(for conversation: Conversation) -> some View {
+        if conversation.unreadCount > 0 {
+            Button("Mark as Read") { model.markRead(conversation.id) }
+        } else if conversation.hasReceived {
+            Button("Mark as Unread") { model.markUnread(conversation.id) }
+        }
+        Button("Call") { model.call(conversation.peer, from: conversation.accountID) }
+        Divider()
+        Button("Delete Conversation…", role: .destructive) { deleting = conversation }
     }
 }
 
 private struct ConversationRow: View {
     @Environment(PhoneModel.self) private var model
+    @Environment(\.backgroundProminence) private var prominence
     var conversation: Conversation
+    /// The message to show instead of the last one, and what it was found with.
+    var found: ChatMessage?
+    var query = ""
 
     var body: some View {
         let contact = model.contacts.contact(for: conversation.peer)
+        let isUnread = found == nil && conversation.unreadCount > 0
         HStack(alignment: .top, spacing: 10) {
             Circle()
-                .fill(conversation.unreadCount > 0 ? Color.accentColor : .clear)
+                .fill(isUnread ? Color.accentColor : .clear)
                 .frame(width: 8, height: 8)
                 .padding(.top, 14)
                 .padding(.trailing, -4)
@@ -127,10 +192,10 @@ private struct ConversationRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(model.displayName(for: conversation.peer, name: conversation.peerName))
-                        .font(.system(size: 13, weight: conversation.unreadCount > 0 ? .semibold : .medium))
+                        .font(.system(size: 13, weight: isUnread ? .semibold : .medium))
                         .lineLimit(1)
                     Spacer()
-                    Text(Format.relativeDay(conversation.lastMessage.date))
+                    Text(Format.relativeDay((found ?? conversation.lastMessage).date))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -145,7 +210,18 @@ private struct ConversationRow: View {
         .padding(.vertical, 4)
     }
 
-    private var preview: String {
+    private var preview: AttributedString {
+        guard let found else { return AttributedString(lastMessage) }
+        let snippet = MessageSearch.snippet(found.text, around: query)
+        var text = AttributedString(snippet)
+        // On the selected row's own color, yellow would be hard to read.
+        MessageText.highlight(query, in: snippet, of: &text,
+                              color: prominence == .increased ? .white.opacity(0.3) : .yellow.opacity(0.35),
+                              textColor: prominence == .increased ? .white : .primary)
+        return found.isOutgoing ? AttributedString("You: ") + text : text
+    }
+
+    private var lastMessage: String {
         let message = conversation.lastMessage
         if case .failed = message.status { return "⚠︎ Not delivered: \(message.text)" }
         return message.isOutgoing ? "You: \(message.text)" : message.text
@@ -214,8 +290,15 @@ private struct ThreadView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
-                .onAppear { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
+                .onAppear {
+                    if let found = model.foundMessage { proxy.scrollTo(found.id, anchor: .center) } else { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
+                }
+                .onChange(of: model.foundMessage?.id) { _, found in
+                    if let found { proxy.scrollTo(found, anchor: .center) }
+                }
                 .onChange(of: messages.last?.id) {
+                    // Don't pull them away from a message they looked up, unless they answer.
+                    guard model.foundMessage == nil || messages.last?.isOutgoing == true else { return }
                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
                     model.markReadIfViewing(key)
                 }
@@ -266,7 +349,7 @@ private struct Bubble: View {
                     .buttonStyle(.plain)
                     .help("Not delivered. Click to try again.")
                 }
-                Text(MessageText.attributed(message.text))
+                Text(text)
                     .font(.system(size: 13.5))
                     .textSelection(.enabled)
                     .foregroundStyle(message.isOutgoing ? .white : .primary)
@@ -299,6 +382,14 @@ private struct Bubble: View {
                     .padding(.horizontal, 6)
             }
         }
+    }
+
+    private var text: AttributedString {
+        var text = MessageText.attributed(message.text)
+        if let found = model.foundMessage, found.id == message.id {
+            MessageText.highlight(found.query, in: message.text, of: &text, color: Color(nsColor: .findHighlightColor), textColor: .black)
+        }
+        return text
     }
 
     private var isWaiting: Bool { model.waitingMessages.contains(message.id) }
