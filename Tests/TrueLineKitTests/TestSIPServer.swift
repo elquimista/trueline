@@ -32,6 +32,8 @@ final class TestSIPServer: @unchecked Sendable {
         lock.withLock { log.filter { $0 == method }.count }
     }
 
+    func isRegistered(_ user: String) -> Bool { queue.sync { bindings[user] != nil } }
+
     private func handle(_ message: SIPMessage, from: SocketAddress) {
         if message.isRequest {
             lock.withLock { log.append(message.method) }

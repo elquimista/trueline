@@ -4,6 +4,8 @@ import Foundation
 private let T1: Double = 0.5
 private let T2: Double = 4.0
 private let timer64T1: Double = 32.0
+/// How long `stop` waits for the server; long enough to resend a lost packet once.
+private let signOutTimeout: Double = 1.0
 
 // MARK: - Transactions
 
@@ -186,7 +188,10 @@ public final class SIPAgent: @unchecked Sendable {
         }
     }
 
-    /// Unregisters (best effort, up to ~2 s), ends calls and closes the transport.
+    /// Ends calls, signs out and closes the transport, then calls `completion`. That takes one
+    /// or two round trips, or `signOutTimeout` if the server doesn't answer. The agent keeps
+    /// itself alive until then, so callers can let go of it right away, and it reports no
+    /// registration changes once stopped: a replacement for the same account may be running.
     public func stop(completion: (() -> Void)? = nil) {
         queue.async { [self] in
             guard running else {
@@ -198,16 +203,18 @@ public final class SIPAgent: @unchecked Sendable {
             registrationTimer?.cancel()
             reconnect?.cancel()
             var finished = false
-            let finish = { [weak self] in
+            // Holds self strongly: the server's answers arrive on this agent's own transport.
+            let finish = { [self] in
                 guard !finished else { return }
                 finished = true
-                self?.tearDownTransport()
-                self?.setRegistration(.unregistered)
+                tearDownTransport()
+                clientTransactions.removeAll() // Their handlers hold `finish`, and so this agent.
+                setRegistration(.unregistered)
                 if let completion { DispatchQueue.main.async(execute: completion) }
             }
             if transportReady && account.registers && registration == .registered {
                 sendRegister(expires: 0, completion: finish)
-                after(2) { finish() }
+                after(signOutTimeout) { finish() }
             } else {
                 finish()
             }
@@ -940,6 +947,7 @@ public final class SIPAgent: @unchecked Sendable {
     private func setRegistration(_ state: RegistrationState) {
         guard state != registration else { return }
         registration = state
+        guard running else { return }
         let events = self.events
         DispatchQueue.main.async { events(.registration(state)) }
     }

@@ -43,9 +43,9 @@ final class CallFlowTests: XCTestCase {
 
     override func tearDown() {
         let done = expectation(description: "stopped")
-        done.expectedFulfillmentCount = 2
-        alice.stop { done.fulfill() }
-        bob.stop { done.fulfill() }
+        let agents = [alice, bob].compactMap { $0 }
+        done.expectedFulfillmentCount = agents.count
+        for agent in agents { agent.stop { done.fulfill() } }
         wait(for: [done], timeout: 5)
         server.stop()
     }
@@ -56,7 +56,8 @@ final class CallFlowTests: XCTestCase {
         account.displayName = user.capitalized
         account.domain = "127.0.0.1:\(server.port)"
         account.transport = .udp
-        return engine.makeAgent(account: account, password: password) { recorder.handle($0) }
+        // The pool keeps the main thread from holding on to agents a test expects to be freed.
+        return autoreleasepool { engine.makeAgent(account: account, password: password) { recorder.handle($0) } }
     }
 
     private func waitUntil(timeout: TimeInterval = 6, file: StaticString = #filePath, line: UInt = #line,
@@ -70,6 +71,33 @@ final class CallFlowTests: XCTestCase {
 
     func testRegistrationUsesDigestAuth() {
         XCTAssertGreaterThanOrEqual(server.requests("REGISTER"), 4) // challenge + authorised, per agent
+    }
+
+    /// Quitting drops the last reference to the agent right after `stop`; the sign-out still has to finish.
+    func testStopSignsOutQuicklyAfterTheAgentIsReleased() {
+        XCTAssertTrue(server.isRegistered("alice"))
+        let done = expectation(description: "stopped")
+        let started = Date()
+        weak var released: SIPAgent?
+        released = alice
+        autoreleasepool {
+            alice.stop { done.fulfill() }
+            alice = nil
+        }
+        wait(for: [done], timeout: 5)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
+        XCTAssertFalse(server.isRegistered("alice"))
+        waitUntil(timeout: 3) { released == nil }
+    }
+
+    func testStopGivesUpSoonWhenTheServerIsGone() {
+        server.stop()
+        let done = expectation(description: "stopped")
+        let started = Date()
+        alice.stop { done.fulfill() }
+        alice = nil
+        wait(for: [done], timeout: 5)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.3)
     }
 
     func testCallAnswerHoldDTMFAndHangup() throws {

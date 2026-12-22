@@ -63,8 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.reply(toApplicationShouldTerminate: true)
             }
         }
-        // Never hang on quit if the server is unreachable.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+        // A backstop: signing out already gives up by itself after a second.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
