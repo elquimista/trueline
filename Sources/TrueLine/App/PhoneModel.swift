@@ -152,9 +152,11 @@ final class PhoneModel {
         }
     }
 
+    private var mainWindow: NSWindow? { NSApp.windows.first { $0.identifier?.rawValue == "main" } }
+
     func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
-        if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" }) {
+        if let window = mainWindow {
             window.makeKeyAndOrderFront(nil)
         } else {
             openMainWindowAction?()
@@ -527,6 +529,18 @@ final class PhoneModel {
         sendMessage(message.text, to: message.peer, accountID: message.accountID)
     }
 
+    /// Whether the user can see this conversation right now. Being open isn't enough: the app may be
+    /// in the background, its window closed, minimized or covered, or the screen locked.
+    func isViewing(_ key: String) -> Bool {
+        NSApp.isActive && mainWindow?.occlusionState.contains(.visible) == true
+            && section == .messages && selectedConversation == key
+    }
+
+    /// Marking a conversation read also removes its notifications, so only do it once it has been seen.
+    func markReadIfViewing(_ key: String) {
+        if isViewing(key) { markRead(key) }
+    }
+
     func markRead(_ key: String) {
         var changed = false
         for i in messages.indices where messages[i].conversationKey == key && !messages[i].isRead {
@@ -564,7 +578,7 @@ final class PhoneModel {
 
     private func received(_ incoming: IncomingMessage) {
         let key = Conversation.key(accountID: incoming.accountID, peer: incoming.fromUser)
-        let visible = NSApp.isActive && section == .messages && selectedConversation == key
+        let visible = isViewing(key)
         let message = ChatMessage(id: incoming.id, accountID: incoming.accountID, peer: incoming.fromUser,
                                   peerName: contacts.name(for: incoming.fromUser) ?? incoming.fromName,
                                   text: incoming.text, date: incoming.date, isOutgoing: false, status: .received,

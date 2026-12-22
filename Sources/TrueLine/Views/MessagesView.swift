@@ -191,7 +191,7 @@ private struct ThreadView: View {
                 .onAppear { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
                 .onChange(of: messages.count) {
                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
-                    model.markRead(key)
+                    model.markReadIfViewing(key)
                 }
             }
 
@@ -200,7 +200,14 @@ private struct ThreadView: View {
                 model.sendMessage(text, to: peer, accountID: accountID)
             }
         }
-        .onAppear { model.markRead(key) }
+        .onAppear { model.markReadIfViewing(key) }
+        // Texts that arrived while the user was elsewhere are read when they come back to them.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.markReadIfViewing(key)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in
+            model.markReadIfViewing(key)
+        }
     }
 
     private func subtitle(peer: String, accountID: UUID?) -> String {

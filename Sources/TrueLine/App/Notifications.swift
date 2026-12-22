@@ -102,8 +102,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         let key = notification.request.content.userInfo["conversation"] as? String
         DispatchQueue.main.async {
-            let model = PhoneModel.shared
-            let visible = NSApp.isActive && model.section == .messages && model.selectedConversation == key && key != nil
+            let visible = key.map(PhoneModel.shared.isViewing) ?? false
             completionHandler(visible ? [] : [.banner, .sound, .list])
         }
     }
