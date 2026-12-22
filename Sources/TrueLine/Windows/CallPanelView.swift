@@ -119,6 +119,8 @@ private struct ActiveCallCard: View {
     @State private var showTransfer = false
     @State private var dtmfDigits = ""
     @State private var transferTarget = ""
+    @AppStorage(Preferences.inputDevice) private var inputDevice = ""
+    @AppStorage(Preferences.outputDevice) private var outputDevice = ""
     @FocusState private var keypadFocused: Bool
     @FocusState private var transferFocused: Bool
 
@@ -190,6 +192,7 @@ private struct ActiveCallCard: View {
                                  quality.lossPercent, quality.jitterMs, quality.bufferMs))
             }
             Spacer()
+            audioMenu
             Button(action: collapse) {
                 Image(systemName: "arrow.down.right.and.arrow.up.left")
                     .font(.system(size: 10, weight: .semibold))
@@ -199,6 +202,27 @@ private struct ActiveCallCard: View {
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
+    }
+
+    /// Switches microphone or speaker without leaving the call.
+    private var audioMenu: some View {
+        let devices = AudioDeviceList.shared
+        return Menu {
+            AudioDevicePicker(title: "Microphone", selection: $inputDevice, devices: devices.microphones,
+                              systemDefault: devices.defaultMicrophone)
+            AudioDevicePicker(title: "Speaker", selection: $outputDevice, devices: devices.speakers,
+                              systemDefault: devices.defaultSpeaker)
+        } label: {
+            Image(systemName: "headphones").font(.system(size: 11, weight: .semibold))
+        }
+        .pickerStyle(.inline)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Microphone and speaker")
+        .accessibilityLabel("Microphone and speaker")
+        .onChange(of: inputDevice) { model.applyAudioPreferences() }
+        .onChange(of: outputDevice) { model.applyAudioPreferences() }
     }
 
     private var controls: some View {

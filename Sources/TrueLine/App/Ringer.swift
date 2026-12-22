@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import TrueLineKit
 
 /// Ringtones synthesized at launch, so the app ships no audio files.
 ///
@@ -23,6 +24,7 @@ final class Ringer: @unchecked Sendable {
             guard !ringing else { return }
             ringing = true
             if ringPlayer == nil { ringPlayer = try? AVAudioPlayer(data: Self.ringtone) }
+            route(ringPlayer, to: Preferences.ringDevice)
             ringPlayer?.numberOfLoops = -1
             ringPlayer?.volume = volume
             ringPlayer?.currentTime = 0
@@ -36,6 +38,8 @@ final class Ringer: @unchecked Sendable {
             stopRingingLocked()
             guard waitingTimer == nil else { return }
             if waitingPlayer == nil { waitingPlayer = try? AVAudioPlayer(data: Self.callWaiting) }
+            // You're on a call, so the beep belongs where you're listening.
+            route(waitingPlayer, to: Preferences.outputDevice)
             waitingPlayer?.volume = min(1, volume * 0.7)
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now(), repeating: 4)
@@ -48,12 +52,33 @@ final class Ringer: @unchecked Sendable {
         }
     }
 
-    func preview() {
+    /// Plays the ringtone once, as an incoming call would.
+    func previewRingtone() {
+        preview(on: Preferences.ringDevice, volume: volume)
+    }
+
+    /// Plays a sound where calls are heard.
+    func previewSpeaker() {
+        preview(on: Preferences.outputDevice, volume: 0.8)
+    }
+
+    private func preview(on device: String, volume: Float) {
         queue.async { [self] in
             previewPlayer = try? AVAudioPlayer(data: Self.ringtone)
+            route(previewPlayer, to: device)
             previewPlayer?.volume = volume
             previewPlayer?.play()
         }
+    }
+
+    func stopPreview() {
+        queue.async { [self] in previewPlayer?.stop() }
+    }
+
+    /// Sends a player to the device chosen under `key`, or the system default if it isn't connected.
+    private func route(_ player: AVAudioPlayer?, to key: String) {
+        let uid = UserDefaults.standard.string(forKey: key) ?? ""
+        player?.currentDevice = AudioDevices.isConnected(uid) ? uid : nil
     }
 
     func stop() {

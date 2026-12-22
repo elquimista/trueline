@@ -259,6 +259,7 @@ struct QualityBars: View {
 /// A thin live microphone level meter.
 struct LevelMeter: View {
     var level: Float
+    var height: CGFloat = 3
 
     var body: some View {
         GeometryReader { geo in
@@ -269,7 +270,7 @@ struct LevelMeter: View {
                         .animation(.linear(duration: 0.1), value: level)
                 }
         }
-        .frame(height: 3)
+        .frame(height: height)
         .accessibilityHidden(true)
     }
 }

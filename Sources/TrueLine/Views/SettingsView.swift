@@ -4,16 +4,24 @@ import SwiftUI
 import TrueLineKit
 
 struct SettingsView: View {
+    enum Tab: String { case accounts, audio, general, advanced }
+
+    @AppStorage(Preferences.settingsTab) private var tab = Tab.accounts
+
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             AccountsSettings()
                 .tabItem { Label("Accounts", systemImage: "person.crop.circle") }
+                .tag(Tab.accounts)
             AudioSettings()
                 .tabItem { Label("Audio", systemImage: "speaker.wave.2") }
+                .tag(Tab.audio)
             GeneralSettings()
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(Tab.general)
             AdvancedSettings()
                 .tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }
+                .tag(Tab.advanced)
         }
         .frame(width: 640, height: 520)
     }
@@ -215,9 +223,9 @@ private struct AudioSettings: View {
     @AppStorage(Preferences.outputDevice) private var outputDevice = ""
     @AppStorage(Preferences.voiceProcessing) private var voiceProcessing = true
     @AppStorage(Preferences.ringVolume) private var ringVolume = 0.8
-    @State private var devices = AudioDevices.all()
+    @AppStorage(Preferences.ringDevice) private var ringDevice = ""
     @State private var codecs: [CodecRow] = []
-    private let previewRinger = Ringer()
+    @State private var previewRinger = Ringer()
 
     struct CodecRow: Identifiable, Equatable {
         var codec: TrueLineKit.AudioCodec
@@ -226,15 +234,25 @@ private struct AudioSettings: View {
     }
 
     var body: some View {
+        let devices = AudioDeviceList.shared
         Form {
-            Section("Devices") {
-                Picker("Microphone", selection: $inputDevice) {
-                    Text("System Default").tag("")
-                    ForEach(devices.filter(\.hasInput)) { Text($0.name).tag($0.uid) }
+            Section("Calls") {
+                AudioDevicePicker(title: "Microphone", selection: $inputDevice, devices: devices.microphones,
+                                  systemDefault: devices.defaultMicrophone)
+                LabeledContent {
+                    Button(model.isTestingMicrophone ? "Stop" : "Test") { model.testMicrophone(!model.isTestingMicrophone) }
+                } label: {
+                    if model.isTestingMicrophone {
+                        LevelMeter(level: model.inputLevel, height: 6).frame(width: 220)
+                        Text("Speak normally. The bar should move.")
+                    } else {
+                        Text("Microphone test")
+                    }
                 }
-                Picker("Speaker", selection: $outputDevice) {
-                    Text("System Default").tag("")
-                    ForEach(devices.filter(\.hasOutput)) { Text($0.name).tag($0.uid) }
+                AudioDevicePicker(title: "Speaker", selection: $outputDevice, devices: devices.speakers,
+                                  systemDefault: devices.defaultSpeaker)
+                LabeledContent("Speaker test") {
+                    Button("Play") { previewRinger.previewSpeaker() }
                 }
                 Toggle(isOn: $voiceProcessing) {
                     Text("Echo cancellation & noise reduction")
@@ -253,11 +271,15 @@ private struct AudioSettings: View {
             }
 
             Section("Ringtone") {
-                HStack {
-                    Image(systemName: "speaker.fill").foregroundStyle(.secondary)
-                    Slider(value: $ringVolume, in: 0...1)
-                    Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
-                    Button("Play") { previewRinger.preview() }
+                AudioDevicePicker(title: "Ring on", selection: $ringDevice, devices: devices.speakers,
+                                  systemDefault: devices.defaultSpeaker)
+                LabeledContent("Volume") {
+                    HStack {
+                        Image(systemName: "speaker.fill").foregroundStyle(.secondary)
+                        Slider(value: $ringVolume, in: 0...1).labelsHidden().frame(width: 220)
+                        Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
+                        Button("Play") { previewRinger.previewRingtone() }
+                    }
                 }
             }
 
@@ -286,8 +308,9 @@ private struct AudioSettings: View {
         .onChange(of: inputDevice) { model.applyAudioPreferences() }
         .onChange(of: outputDevice) { model.applyAudioPreferences() }
         .onChange(of: voiceProcessing) { model.applyAudioPreferences() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            devices = AudioDevices.all()
+        .onDisappear {
+            model.testMicrophone(false)
+            previewRinger.stopPreview()
         }
     }
 

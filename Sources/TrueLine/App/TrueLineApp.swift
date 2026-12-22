@@ -40,6 +40,7 @@ struct TrueLineApp: App {
 struct TrueLineCommands: Commands {
     var model: PhoneModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -79,6 +80,11 @@ struct TrueLineCommands: Commands {
             Button("Call Voicemail") { model.callVoicemail() }
                 .disabled(model.accounts.isEmpty)
             Toggle("Do Not Disturb", isOn: Binding(get: { model.doNotDisturb }, set: { model.doNotDisturb = $0 }))
+            Divider()
+            Button("Audio Settings…") {
+                UserDefaults.standard.set(SettingsView.Tab.audio.rawValue, forKey: Preferences.settingsTab)
+                openSettings()
+            }
         }
 
         CommandGroup(after: .sidebar) {

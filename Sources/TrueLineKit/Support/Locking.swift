@@ -91,14 +91,6 @@ final class FloatRing: @unchecked Sendable {
         }
     }
 
-    /// Appends every `stride`-th sample (first channel of interleaved audio).
-    func writeStrided(_ source: UnsafePointer<Float>, frames: Int, stride: Int) {
-        guard frames > 0 else { return }
-        var tmp = [Float](repeating: 0, count: frames)
-        for i in 0..<frames { tmp[i] = source[i * stride] }
-        write(tmp)
-    }
-
     /// Reads up to `n` samples into `dest`, returning the number read.
     @discardableResult
     func read(into dest: UnsafeMutablePointer<Float>, count n: Int) -> Int {

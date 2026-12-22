@@ -90,7 +90,7 @@ Sources/
     SIP/                  Message parser/serializer, URIs, Via, digest auth, SIP trace
     SDP/                  Session descriptions and offer/answer negotiation
     Media/                RTP, jitter buffer, G.711, Opus (AudioToolbox), resampling,
-                          AVAudioEngine voice-processing I/O, DTMF (RFC 4733), STUN, tones
+                          Core Audio device I/O with voice processing, DTMF (RFC 4733), STUN, tones
     Engine/               PhoneEngine (queues, codecs, network monitor), SIPAgent (one per account:
                           transport, transactions, registration, calls, REFER, MESSAGE, MWI), models
   TrueLine/               SwiftUI + AppKit app
@@ -109,7 +109,7 @@ Threading model:
 - **Device queue:** audio devices are opened and closed on their own queue, so a slow device can't stall the UI or media.
 - **Real-time audio thread:** only touches lock-light ring buffers.
 
-The microphone is open only while a call needs it.
+The microphone is open only while a call needs it, or while you test it in Settings.
 
 ## Status and roadmap
 

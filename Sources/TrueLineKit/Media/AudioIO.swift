@@ -21,8 +21,7 @@ final class PlaybackMixer: @unchecked Sendable {
     }
 }
 
-/// Microphone and speaker I/O through AVAudioEngine with Apple's voice processing
-/// (echo cancellation, noise suppression and automatic gain control).
+/// Microphone and speaker I/O, with or without Apple's voice processing.
 final class AudioIO: @unchecked Sendable {
     let captureRing = FloatRing(capacity: 96000)
     let mixer = PlaybackMixer()
@@ -34,144 +33,113 @@ final class AudioIO: @unchecked Sendable {
         get { rateLock.withLock { _inputSampleRate } }
         set { rateLock.withLock { _inputSampleRate = newValue } }
     }
-    private var engine: AVAudioEngine?
-    private var configObserver: NSObjectProtocol?
+    /// One unit for both directions with voice processing; otherwise one for each.
+    private var units: [DeviceUnit] = []
     private let levelLock = UnfairLock()
     private var _inputLevel: Float = 0
 
     var voiceProcessing = true
     var inputDeviceUID: String?
     var outputDeviceUID: String?
-    /// Called (on an arbitrary queue) when the hardware configuration changes and the engine stopped.
+    /// Called (on an arbitrary queue) when a device's format changes; see `needsRestart`.
     var onConfigurationChange: (() -> Void)?
 
-    var isRunning: Bool { engine?.isRunning ?? false }
+    var isRunning: Bool { !units.isEmpty && units.allSatisfy(\.isRunning) }
 
     /// Smoothed microphone level, 0...1, for meters.
     var inputLevel: Float { levelLock.withLock { _inputLevel } }
 
     /// Starts audio. With `capture == false` only the speaker path runs (no microphone access).
     func start(capture: Bool = true) throws {
-        if engine?.isRunning == true { return }
+        if isRunning { return }
         stop()
-        let engine = AVAudioEngine()
-        let output = engine.outputNode
-        if let uid = outputDeviceUID, let id = AudioDevices.deviceID(forUID: uid) {
-            setDevice(id, on: output)
-        }
-        if capture {
-            try attachCapture(to: engine)
-        }
-
-        let mixer = self.mixer
-        let source = AVAudioSourceNode(format: engineFormat) { _, _, frameCount, bufferList -> OSStatus in
-            let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
-            let frames = Int(frameCount)
-            guard let first = buffers.first, let data = first.mData else { return noErr }
-            let out = data.assumingMemoryBound(to: Float.self)
-            mixer.render(into: out, count: frames)
-            for extra in buffers.dropFirst() {
-                extra.mData?.assumingMemoryBound(to: Float.self).update(from: out, count: frames)
-            }
-            return noErr
-        }
-        engine.attach(source)
-        engine.connect(source, to: engine.mainMixerNode, format: engineFormat)
-
-        configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self] _ in
-            self?.onConfigurationChange?()
-        }
-
-        engine.prepare()
         do {
-            try engine.start()
+            if capture && voiceProcessing {
+                do {
+                    try startVoiceProcessed()
+                } catch {
+                    // Some devices can't do it. A call with echo beats a call without a microphone.
+                    mediaLog.error("Voice processing unavailable: \(error.localizedDescription, privacy: .public)")
+                    stop()
+                    try startSeparately(capture: true)
+                }
+            } else {
+                try startSeparately(capture: capture)
+            }
         } catch {
-            if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
-            configObserver = nil
+            stop()
             throw error
         }
-        self.engine = engine
         capturing = capture
         mediaLog.info("Audio started (capture: \(capture, privacy: .public), input rate \(self.inputSampleRate, privacy: .public))")
     }
 
     private(set) var capturing = false
 
-    private func attachCapture(to engine: AVAudioEngine) throws {
-        let input = engine.inputNode
-        if voiceProcessing {
-            do {
-                try input.setVoiceProcessingEnabled(true)
-                if #available(macOS 14.0, *) {
-                    // Keep other apps' audio (music, videos) from being ducked to a whisper during calls.
-                    input.voiceProcessingOtherAudioDuckingConfiguration =
-                        AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: true, duckingLevel: .min)
-                }
-            } catch {
-                mediaLog.error("Voice processing unavailable: \(error.localizedDescription, privacy: .public)")
-            }
-        }
+    private func startVoiceProcessed() throws {
+        let devices = wantedDevices
+        guard let input = devices.input, let output = devices.output else { throw Self.noDevice }
+        try run(DeviceUnit(.voice(input: input, output: output), capture: captured, render: mixer.render,
+                           onFormatChange: formatChanged))
+    }
 
-        if let uid = inputDeviceUID, let id = AudioDevices.deviceID(forUID: uid) {
-            setDevice(id, on: input)
-        }
+    private func startSeparately(capture: Bool) throws {
+        let devices = wantedDevices
+        guard let output = devices.output else { throw Self.noDevice }
+        try run(DeviceUnit(.playback(output), render: mixer.render, onFormatChange: formatChanged))
+        guard capture else { return }
+        guard let input = devices.input else { throw Self.noDevice }
+        try run(DeviceUnit(.recording(input), capture: captured, onFormatChange: formatChanged))
+    }
 
-        let inputFormat = input.outputFormat(forBus: 0)
-        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-            throw NSError(domain: "TrueLine", code: 1, userInfo: [NSLocalizedDescriptionKey: "No microphone is available"])
-        }
-        inputSampleRate = inputFormat.sampleRate
+    private func run(_ unit: DeviceUnit) throws {
+        units.append(unit)
+        if unit.input != nil { inputSampleRate = unit.captureSampleRate }
+        try unit.start()
+    }
 
-        let ring = captureRing
-        let levelLock = self.levelLock
-        let sink = AVAudioSinkNode { [weak self] _, frameCount, bufferList -> OSStatus in
-            let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: bufferList))
-            guard let first = buffers.first, let data = first.mData else { return noErr }
-            let frames = Int(frameCount)
-            let samples = data.assumingMemoryBound(to: Float.self)
-            let stride = max(1, Int(first.mNumberChannels))
-            if stride == 1 {
-                ring.write(samples, count: frames)
-            } else {
-                ring.writeStrided(samples, frames: frames, stride: stride)
-            }
-            var sum: Float = 0
-            for i in 0..<frames {
-                let s = samples[i * stride]
-                sum += s * s
-            }
-            let rms = frames > 0 ? (sum / Float(frames)).squareRoot() : 0
-            if let self {
-                levelLock.withLock { self._inputLevel = self._inputLevel * 0.7 + min(1, rms * 4) * 0.3 }
-            }
-            return noErr
-        }
-        engine.attach(sink)
-        engine.connect(input, to: sink, format: inputFormat)
+    private static let noDevice = NSError(domain: "TrueLine", code: 1, userInfo: [
+        NSLocalizedDescriptionKey: "No microphone or speaker is available"])
+
+    private func formatChanged() { onConfigurationChange?() }
+
+    /// Takes microphone samples on the real-time thread.
+    private func captured(_ samples: UnsafePointer<Float>, frames: Int) {
+        captureRing.write(samples, count: frames)
+        var sum: Float = 0
+        for i in 0..<frames { sum += samples[i] * samples[i] }
+        let rms = frames > 0 ? (sum / Float(frames)).squareRoot() : 0
+        levelLock.withLock { _inputLevel = _inputLevel * 0.7 + min(1, rms * 4) * 0.3 }
     }
 
     func stop() {
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
-        configObserver = nil
-        guard let engine else { return }
-        engine.stop()
-        if capturing && voiceProcessing { try? engine.inputNode.setVoiceProcessingEnabled(false) }
-        self.engine = nil
+        units.forEach { $0.stop() }
+        units = []
         capturing = false
         captureRing.clear()
         levelLock.withLock { _inputLevel = 0 }
     }
 
-    private func setDevice(_ id: AudioDeviceID, on node: AVAudioIONode) {
-        guard let unit = node.audioUnit else { return }
-        var device = id
-        let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                          &device, UInt32(MemoryLayout<AudioDeviceID>.size))
-        if status != noErr {
-            mediaLog.error("Could not select audio device \(id, privacy: .public): \(status, privacy: .public)")
-        }
+    // MARK: Devices
+
+    /// The chosen devices, or the system's default for any that isn't chosen or isn't connected.
+    private var wantedDevices: (input: AudioDeviceID?, output: AudioDeviceID?) {
+        (inputDeviceUID.flatMap(AudioDevices.deviceID) ?? AudioDevices.defaultInput,
+         outputDeviceUID.flatMap(AudioDevices.deviceID) ?? AudioDevices.defaultOutput)
+    }
+
+    /// The devices in use right now.
+    var currentDevices: (input: AudioDeviceID?, output: AudioDeviceID?) {
+        (units.lazy.compactMap(\.input).first, units.lazy.compactMap(\.output).first)
+    }
+
+    /// Whether other devices should be in use (one was plugged in, unplugged or made the default), or
+    /// the current ones have to be opened again.
+    var needsRestart: Bool {
+        guard !units.isEmpty else { return false }
+        let wanted = wantedDevices, current = currentDevices
+        return !isRunning || units.contains(where: \.isOutdated) || wanted.output != current.output
+            || (capturing && wanted.input != current.input)
     }
 }
 
@@ -186,6 +154,41 @@ public struct AudioDevice: Identifiable, Hashable, Sendable {
 }
 
 public enum AudioDevices {
+    /// Posted on the main thread when a device comes or goes, or a system default changes.
+    public static let didChange = Notification.Name("TrueLineAudioDevicesDidChange")
+
+    /// Starts posting `didChange`; safe to call more than once.
+    public static func startObserving() { _ = observing }
+
+    private static let observing: Bool = {
+        for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice,
+                         kAudioHardwarePropertyDefaultOutputDevice] {
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                                     mElement: kAudioObjectPropertyElementMain)
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { _, _ in
+                NotificationCenter.default.post(name: didChange, object: nil)
+            }
+        }
+        return true
+    }()
+
+    public static func isConnected(_ uid: String) -> Bool { deviceID(forUID: uid) != nil }
+    public static var defaultInputName: String? { defaultInput.flatMap { string($0, kAudioObjectPropertyName) } }
+    public static var defaultOutputName: String? { defaultOutput.flatMap { string($0, kAudioObjectPropertyName) } }
+
+    static var defaultInput: AudioDeviceID? { systemDevice(kAudioHardwarePropertyDefaultInputDevice) }
+    static var defaultOutput: AudioDeviceID? { systemDevice(kAudioHardwarePropertyDefaultOutputDevice) }
+
+    private static func systemDevice(_ selector: AudioObjectPropertySelector) -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var id = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id) == noErr,
+              id != kAudioObjectUnknown else { return nil }
+        return id
+    }
+
     public static func all() -> [AudioDevice] {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
                                                  mScope: kAudioObjectPropertyScopeGlobal,

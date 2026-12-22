@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 
 /// Owns the audio device and drives every active media session on a 10 ms clock.
-/// The microphone is only open while at least one call needs audio.
+/// The microphone is only open while a call needs audio or its level is being tested.
 public final class MediaEngine: @unchecked Sendable {
     let queue = DispatchQueue(label: "app.trueline.media", qos: .userInteractive)
     let audio = AudioIO()
@@ -21,16 +21,23 @@ public final class MediaEngine: @unchecked Sendable {
     /// Audio hardware is started and stopped here, never on the media clock or the main thread:
     /// opening a device can block for seconds (Bluetooth wake-up, virtual drivers).
     private let deviceQueue = DispatchQueue(label: "app.trueline.audio-device", qos: .userInitiated)
-    /// Whether any session needs audio (owned by `queue`).
+    /// Whether anything needs audio (owned by `queue`).
     private var audioWanted = false
+    /// The microphone is open for a level test, without a call (owned by `queue`).
+    private var monitoring = false
+    private var deviceObserver: NSObjectProtocol?
 
     init(headless: Bool = false) {
         self.headless = headless
-        audio.onConfigurationChange = { [weak self] in
-            guard let self else { return }
-            self.deviceQueue.async { self.restartDevice() }
+        guard !headless else { return }
+        audio.onConfigurationChange = { [weak self] in self?.checkDevices() }
+        AudioDevices.startObserving()
+        deviceObserver = NotificationCenter.default.addObserver(forName: AudioDevices.didChange, object: nil, queue: nil) { [weak self] _ in
+            self?.checkDevices()
         }
     }
+
+    deinit { deviceObserver.map(NotificationCenter.default.removeObserver) }
 
     // MARK: Settings
 
@@ -54,6 +61,14 @@ public final class MediaEngine: @unchecked Sendable {
     }
 
     public var inputLevel: Float { audio.inputLevel }
+
+    /// Opens the microphone without a call, so `inputLevel` can be tried out in Settings.
+    public func setMonitoring(_ on: Bool) {
+        queue.async {
+            self.monitoring = on
+            self.updateAudio()
+        }
+    }
 
     /// Plays a short local keypad tone (feedback only, nothing is sent).
     public func playKeypadFeedback(_ digit: Character) {
@@ -86,19 +101,26 @@ public final class MediaEngine: @unchecked Sendable {
         guard !sessions.contains(where: { $0 === session }) else { return }
         sessions.append(session)
         audio.mixer.add(session.playRing)
-        if !audioWanted {
-            audioWanted = true
-            lastCapture = DispatchTime.now()
-            if !headless { deviceQueue.async { self.startDevice() } }
-        }
-        startTimerIfNeeded()
+        updateAudio()
     }
 
     func deactivate(_ session: MediaSession) {
         dispatchPrecondition(condition: .onQueue(queue))
         audio.mixer.remove(session.playRing)
         sessions.removeAll { $0 === session }
-        if sessions.isEmpty {
+        updateAudio()
+    }
+
+    /// Opens or closes the audio devices to match what's needed.
+    private func updateAudio() {
+        let wanted = monitoring || !sessions.isEmpty
+        guard wanted != audioWanted else { return }
+        if wanted {
+            audioWanted = true
+            lastCapture = DispatchTime.now()
+            if !headless { deviceQueue.async { self.startDevice() } }
+            startTimerIfNeeded()
+        } else {
             timer?.cancel()
             timer = nil
             audioWanted = false
@@ -122,6 +144,14 @@ public final class MediaEngine: @unchecked Sendable {
         }
         // A call may have ended while the device was starting.
         if !queue.sync(execute: { audioWanted }) { audio.stop() }
+    }
+
+    /// Follows device changes. They come in bursts, so it waits for them to settle.
+    private func checkDevices() {
+        deviceQueue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.audio.needsRestart else { return }
+            self.restartDevice()
+        }
     }
 
     private func restartDevice() {

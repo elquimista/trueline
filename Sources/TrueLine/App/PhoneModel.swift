@@ -62,6 +62,9 @@ final class PhoneModel {
     private(set) var messages: [ChatMessage] = []
     private(set) var quality: [UUID: CallQuality] = [:]
     private(set) var inputLevel: Float = 0
+    /// The microphone is open for a level test in Settings.
+    private(set) var isTestingMicrophone = false
+    private var microphoneTestWanted = false
     /// The call whose controls are expanded in the call panel.
     var focusedCallID: UUID?
 
@@ -153,6 +156,26 @@ final class PhoneModel {
     }
 
     private var mainWindow: NSWindow? { NSApp.windows.first { $0.identifier?.rawValue == "main" } }
+
+    /// Opens the microphone so its level can be checked without a call.
+    func testMicrophone(_ on: Bool) {
+        microphoneTestWanted = on
+        guard on else {
+            setTestingMicrophone(false)
+            return
+        }
+        requestMicrophoneIfNeeded { [self] in
+            // The permission prompt may be answered after Settings was closed.
+            if microphoneTestWanted, microphoneStatus == .authorized { setTestingMicrophone(true) }
+        }
+    }
+
+    private func setTestingMicrophone(_ on: Bool) {
+        guard isTestingMicrophone != on else { return }
+        isTestingMicrophone = on
+        engine.media.setMonitoring(on)
+        updateStatsTimer()
+    }
 
     func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
@@ -298,7 +321,7 @@ final class PhoneModel {
     }
 
     private func updateStatsTimer() {
-        let active = calls.contains { $0.phase == .active || $0.phase == .earlyMedia }
+        let active = isTestingMicrophone || calls.contains { $0.phase == .active || $0.phase == .earlyMedia }
         if active, statsTimer == nil {
             statsTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refreshStats() }

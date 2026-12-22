@@ -12,6 +12,8 @@ enum Preferences {
     static let showMenuBarExtra = "showMenuBarExtra"
     static let confirmLinkCalls = "confirmLinkCalls"
     static let ringVolume = "ringVolume"
+    static let ringDevice = "ringDeviceUID"
+    static let settingsTab = "settingsTab"
     static let defaultAccount = "defaultAccount"
     static let messageSounds = "messageSounds"
 
