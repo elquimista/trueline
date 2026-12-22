@@ -168,7 +168,7 @@ private struct RecentRow: View {
         }
         switch record.outcome {
         case .answered: parts.append(Format.spokenDuration(record.duration))
-        case .missed: parts.append("Missed")
+        case .missed: parts.append(record.detail.map { "Missed: \($0)" } ?? "Missed")
         case .blocked: parts.append("Silenced by Do Not Disturb")
         case .declined: parts.append("Declined")
         case .busy: parts.append("Busy")

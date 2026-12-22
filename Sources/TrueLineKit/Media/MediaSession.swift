@@ -16,8 +16,13 @@ public final class MediaSession: @unchecked Sendable {
     private var decoder: VoiceDecoder?
     private var codec: AudioCodec?
 
+    /// Set while the audio is encrypted; then nothing is sent or played without them.
+    private var sender: SRTPSender?
+    private var receiver: SRTPReceiver?
+
     private let ssrc = UInt32.random(in: 1...UInt32.max)
-    private var sequence = UInt16.random(in: 0...UInt16.max)
+    /// Starts low, so losing the first packets can't hide a wrap-around from the far end (RFC 3711 section 3.3.1).
+    private var sequence = UInt16.random(in: 0..<0x8000)
     private var timestamp = UInt32.random(in: 0...UInt32.max)
     private var sentFirstPacket = false
 
@@ -74,6 +79,10 @@ public final class MediaSession: @unchecked Sendable {
                 playRing.clear()
                 remoteSSRC = nil
             }
+            // Packet counts belong to a key, so they only start over when the key changes.
+            let keys = audio.encryption?.keys, oldKeys = negotiated?.encryption?.keys
+            if keys?.local != oldKeys?.local { sender = keys.map { SRTPSender(key: $0.local) } }
+            if keys?.remote != oldKeys?.remote { receiver = keys.map { SRTPReceiver(key: $0.remote) } }
             negotiated = audio
             if audio.remotePort > 0, audio.remoteAddress != "0.0.0.0" {
                 // Hostnames in SDP are rare; resolve synchronously if needed.
@@ -151,9 +160,18 @@ public final class MediaSession: @unchecked Sendable {
         for payload in encoder.encode(input) {
             let packet = RTPPacket(marker: !sentFirstPacket, payloadType: audio.payloadType, sequence: sequence,
                                    timestamp: timestamp, ssrc: ssrc, payload: payload)
-            socket.send(packet.serialized(), to: remote)
+            send(packet, to: remote)
             sequence &+= 1
             sentFirstPacket = true
+        }
+    }
+
+    private func send(_ packet: RTPPacket, to remote: SocketAddress) {
+        let plain = packet.serialized()
+        if sender == nil {
+            socket.send(plain, to: remote)
+        } else if let encrypted = sender?.protect(plain) {
+            socket.send(encrypted, to: remote)
         }
     }
 
@@ -182,7 +200,7 @@ public final class MediaSession: @unchecked Sendable {
         for _ in 0..<repeats {
             let packet = RTPPacket(marker: state.frames == 1, payloadType: pt, sequence: sequence,
                                    timestamp: state.startTimestamp, ssrc: ssrc, payload: payload)
-            socket.send(packet.serialized(), to: remote)
+            send(packet, to: remote)
             sequence &+= 1
         }
         if ending {
@@ -239,7 +257,9 @@ public final class MediaSession: @unchecked Sendable {
     }
 
     private func receive(_ bytes: UnsafeRawBufferPointer, from: SocketAddress) {
-        guard !isClosed, let audio = negotiated, let packet = RTPPacket.parse(bytes) else { return }
+        guard !isClosed, let audio = negotiated else { return }
+        let received = receiver == nil ? RTPPacket.parse(bytes) : receiver?.unprotect(bytes)?.withUnsafeBytes { RTPPacket.parse($0) }
+        guard let packet = received else { return }
         guard packet.payloadType == audio.payloadType || packet.payloadType == audio.dtmfPayloadType else { return }
 
         // Symmetric RTP: follow the far end if it sends from somewhere other than its SDP address (NAT).

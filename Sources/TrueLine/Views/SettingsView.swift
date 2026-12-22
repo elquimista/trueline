@@ -148,12 +148,21 @@ struct AccountForm: View {
                     ForEach(SIPTransportKind.allCases) { Text($0.displayName).tag($0) }
                 }
                 .pickerStyle(.segmented)
+                .onChange(of: account.transport) {
+                    // Without TLS the keys can be read on the way, so that has to be chosen again.
+                    if account.transport != .tls, account.chosenEncryption == .whenAvailable { account.chosenEncryption = nil }
+                }
+                Picker("Encrypt calls", selection: Binding(get: { account.encryption }, set: { account.chosenEncryption = $0 })) {
+                    ForEach(MediaEncryption.allCases) { Text($0.displayName).tag($0) }
+                }
             } header: {
                 Text("Sign In")
             } footer: {
-                if account.transport == .tls {
-                    Text("TLS encrypts call setup and messages between your Mac and the server.")
+                if let encryptionNote {
+                    Text(encryptionNote)
                         .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
 
@@ -198,6 +207,21 @@ struct AccountForm: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var encryptionNote: String? {
+        switch (account.transport, account.encryption) {
+        case (.tls, .off):
+            "TLS encrypts call setup and messages between your Mac and the server, but not the sound of your calls."
+        case (.tls, .whenAvailable):
+            "TLS encrypts call setup and messages between your Mac and the server. Calls are encrypted too when the server supports it, and then show a lock."
+        case (.tls, .required):
+            "TLS encrypts call setup and messages between your Mac and the server. Calls that can't be encrypted won't connect."
+        case (_, .off):
+            nil
+        default:
+            "Choose TLS as well. Without it, the keys that protect your calls are sent where others on the network can read them."
+        }
     }
 
     private var canSave: Bool {

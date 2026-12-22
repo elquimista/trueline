@@ -336,10 +336,16 @@ private struct CallStatusText: View {
         case .earlyMedia: Text("Connecting…")
         case .incoming: Text("Incoming call")
         case .active:
-            if call.isOnHold {
-                Text("On Hold")
-            } else if let since = call.connectedAt {
-                HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                if call.isPrivate {
+                    Image(systemName: "lock.fill")
+                        .imageScale(.small)
+                        .help("Encrypted between your Mac and your phone service")
+                        .accessibilityLabel("Encrypted")
+                }
+                if call.isOnHold {
+                    Text("On Hold")
+                } else if let since = call.connectedAt {
                     CallTimer(since: since)
                     if call.isRemoteOnHold { Text("· They put you on hold") }
                     if call.isMuted { Text("· Muted") }

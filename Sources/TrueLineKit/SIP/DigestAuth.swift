@@ -121,7 +121,7 @@ public final class SIPTrace: @unchecked Sendable {
         case .response(let code, let reason): summary = "\(code) \(reason) (\(message.cseq?.method ?? ""))"
         }
         let entry = Entry(date: Date(), outgoing: outgoing, remote: remote, account: account,
-                          summary: summary, text: message.text)
+                          summary: summary, text: SDPCrypto.hidingKeys(in: message.text))
         lock.withLock {
             entries.append(entry)
             if entries.count > limit { entries.removeFirst(entries.count - limit) }

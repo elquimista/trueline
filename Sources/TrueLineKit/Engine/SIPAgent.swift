@@ -101,6 +101,10 @@ final class SIPCall {
     // Media
     var media: MediaSession?
     var negotiated: NegotiatedAudio?
+    /// The encryption in our latest offer.
+    var cryptoOffer: SDPNegotiator.CryptoOffer?
+    /// The far end turned down an encrypted offer, so this call goes on without.
+    var encryptionRefused = false
     let sdpSessionID = UInt64.random(in: 1_000_000...UInt64(Int32.max))
     var sdpVersion: UInt64 = 1
 
@@ -115,6 +119,13 @@ final class SIPCall {
     }
 
     var isEnded: Bool { info.phase.isEnded }
+
+    /// The key we send with. It lasts as long as the audio stays encrypted the same way, and is never
+    /// used again after that: a second pass over the same packet numbers would give the audio away.
+    func localKey(for suite: SRTPSuite) -> SRTPKey {
+        if let current = negotiated?.encryption?.keys.local, current.suite == suite { return current }
+        return .random(suite)
+    }
 }
 
 // MARK: - Agent
@@ -952,13 +963,58 @@ public final class SIPAgent: @unchecked Sendable {
         DispatchQueue.main.async { events(.registration(state)) }
     }
 
+    // MARK: - Audio negotiation
+
+    /// Our offer for a call, with the encryption it already uses or else what the account asks for.
+    /// `canRetry` is for an offer that we can follow with a plain one if it's refused.
+    private func makeOffer(for call: SIPCall, session: MediaSession, codecs: [AudioCodec], canRetry: Bool = false) -> SessionDescription {
+        if let current = call.negotiated {
+            call.cryptoOffer = current.encryption.map { .init(profile: $0.profile, crypto: SDPCrypto(tag: $0.tag, key: $0.keys.local)) }
+        } else if account.encryption == .off || call.encryptionRefused {
+            call.cryptoOffer = nil
+        } else {
+            let insist = account.encryption == .required || canRetry
+            call.cryptoOffer = .init(profile: insist ? .secure : .plain, crypto: SDPCrypto(tag: 1, key: .random(.aes128Tag80)))
+        }
+        return SDPNegotiator.offer(sessionID: call.sdpSessionID, version: call.sdpVersion, address: mediaAddress(for: session),
+                                   port: session.localPort, codecs: codecs, direction: call.localHold ? .sendonly : .sendrecv,
+                                   crypto: call.cryptoOffer)
+    }
+
+    /// Our answer to an offer, or nil when it has nothing we can accept.
+    private func makeAnswer(to offer: SessionDescription, for call: SIPCall, session: MediaSession) -> (SessionDescription, NegotiatedAudio)? {
+        SDPNegotiator.answer(to: offer, sessionID: call.sdpSessionID, version: call.sdpVersion, address: mediaAddress(for: session),
+                             port: session.localPort, codecs: engine.codecs, localHold: call.localHold,
+                             encryption: account.encryption, localKey: call.localKey)
+    }
+
+    /// The far end's answer to our latest offer, or nil when there is none we can use.
+    private func readAnswer(in message: SIPMessage, for call: SIPCall) -> NegotiatedAudio? {
+        guard message.hasSDP, let sdp = SessionDescription(parsing: message.bodyText) else { return nil }
+        return SDPNegotiator.negotiate(answer: sdp, codecs: engine.codecs, localHold: call.localHold, crypto: call.cryptoOffer,
+                                       encryption: account.encryption)
+    }
+
+    /// Switches a call's audio over to what was agreed.
+    private func use(_ audio: NegotiatedAudio, for call: SIPCall) {
+        call.negotiated = audio
+        call.info.codec = audio.codec
+        call.info.isEncrypted = audio.encryption != nil
+        call.info.isRemoteOnHold = audio.remoteHold
+        call.media?.apply(audio)
+    }
+
+    /// Why a call has no audio. Codecs nearly always match, so with required encryption that is the reason to give.
+    private var noAudioReason: CallEndReason { account.encryption == .required ? .notEncrypted : .incompatibleMedia }
+
     // MARK: - Outgoing calls
 
     private func startCall(id: UUID, target: String, referrer: SIPCall?) {
         let uri = targetURI(for: target)
         let info = CallInfo(id: id, accountID: account.id, direction: .outgoing, remoteName: nil,
                             remoteUser: uri?.user ?? uri?.host ?? target, remoteURI: uri?.description ?? target,
-                            phase: .calling, startedAt: Date(), transferredFrom: referrer?.id)
+                            phase: .calling, startedAt: Date(), isSetupEncrypted: account.transport == .tls,
+                            transferredFrom: referrer?.id)
         let call = SIPCall(info: info, callID: Random.callID(), localAddress: localIdentity,
                            remoteAddress: NameAddr(uri: uri ?? accountURI), remoteTarget: uri ?? accountURI)
         call.referrer = referrer
@@ -989,9 +1045,7 @@ public final class SIPAgent: @unchecked Sendable {
     private func sendInvite(_ call: SIPCall, authorization: (name: String, value: String)? = nil) {
         guard let session = call.media else { return }
         call.localCSeq += 1
-        let offer = SDPNegotiator.offer(sessionID: call.sdpSessionID, version: call.sdpVersion,
-                                        address: mediaAddress(for: session), port: session.localPort,
-                                        codecs: engine.codecs, direction: .sendrecv)
+        let offer = makeOffer(for: call, session: session, codecs: engine.codecs, canRetry: true)
         var from = call.localAddress
         from.tag = call.localTag
         var request = newRequest("INVITE", uri: call.remoteTarget, from: from, to: call.remoteAddress,
@@ -1020,13 +1074,10 @@ public final class SIPAgent: @unchecked Sendable {
             }
             guard response.statusCode > 100, !call.isEnded else { return }
             if let tag = response.to?.tag { call.remoteTag = tag }
-            if response.hasSDP, let sdp = SessionDescription(parsing: response.bodyText),
-               let negotiated = SDPNegotiator.negotiate(answer: sdp, codecs: engine.codecs, localHold: false) {
-                call.negotiated = negotiated
-                call.media?.apply(negotiated)
+            if let negotiated = readAnswer(in: response, for: call) {
+                use(negotiated, for: call)
                 call.media?.setRingback(false)
                 call.info.phase = .earlyMedia
-                call.info.codec = negotiated.codec
             } else if call.info.phase == .calling {
                 call.info.phase = .ringing
                 call.media?.setRingback(true)
@@ -1052,6 +1103,13 @@ public final class SIPAgent: @unchecked Sendable {
                 sendInvite(call)
                 return
             }
+            if [415, 488, 606].contains(code), call.cryptoOffer != nil, account.encryption == .whenAvailable {
+                call.encryptionRefused = true
+                call.negotiated = nil
+                call.inviteAuthAttempts = 0
+                sendInvite(call)
+                return
+            }
             end(call, endReason(for: response))
 
         case .timeout:
@@ -1074,7 +1132,7 @@ public final class SIPAgent: @unchecked Sendable {
         case 480: return .unavailable
         case 408: return .noAnswer
         case 487: return .cancelled
-        case 415, 488, 606: return .incompatibleMedia
+        case 415, 488, 606: return noAudioReason
         case 401, 407: return .authenticationFailed
         default: return .rejected(response.statusCode, response.reasonPhrase)
         }
@@ -1093,21 +1151,15 @@ public final class SIPAgent: @unchecked Sendable {
             sendBye(call)
             return
         }
-        if response.hasSDP, let sdp = SessionDescription(parsing: response.bodyText),
-           let negotiated = SDPNegotiator.negotiate(answer: sdp, codecs: engine.codecs, localHold: false) {
-            call.negotiated = negotiated
-            call.media?.apply(negotiated)
-        }
-        guard let negotiated = call.negotiated else {
+        if let negotiated = readAnswer(in: response, for: call) { use(negotiated, for: call) }
+        guard call.negotiated != nil else {
             sendBye(call)
-            end(call, .incompatibleMedia)
+            end(call, noAudioReason)
             return
         }
         call.media?.setRingback(false)
         call.info.phase = .active
         call.info.connectedAt = Date()
-        call.info.codec = negotiated.codec
-        call.info.isRemoteOnHold = negotiated.remoteHold
         emit(call)
         notifyReferrer(of: call, status: "200 OK")
     }
@@ -1149,7 +1201,7 @@ public final class SIPAgent: @unchecked Sendable {
         let identity = callerIdentity(request) ?? from.withoutParams
         let info = CallInfo(id: UUID(), accountID: account.id, direction: .incoming, remoteName: identity.displayName,
                             remoteUser: identity.uri.user ?? identity.uri.host, remoteURI: identity.uri.description,
-                            phase: .incoming, startedAt: Date())
+                            phase: .incoming, startedAt: Date(), isSetupEncrypted: account.transport == .tls)
         let call = SIPCall(info: info, callID: callID, localAddress: to.withoutParams, remoteAddress: from.withoutParams,
                            remoteTarget: request.contact?.uri ?? from.uri)
         call.remoteTag = fromTag
@@ -1157,10 +1209,21 @@ public final class SIPAgent: @unchecked Sendable {
         call.inviteTx = tx
 
         if request.hasSDP {
-            guard let offer = SessionDescription(parsing: request.bodyText),
-                  SDPNegotiator.answer(to: offer, sessionID: 1, version: 1, address: "0.0.0.0", port: 9,
-                                       codecs: engine.codecs, localHold: false) != nil else {
+            let offer = SessionDescription(parsing: request.bodyText)
+            func canAnswer(_ encryption: MediaEncryption) -> Bool {
+                offer.flatMap {
+                    SDPNegotiator.answer(to: $0, sessionID: 1, version: 1, address: "0.0.0.0", port: 9,
+                                         codecs: engine.codecs, localHold: false, encryption: encryption)
+                } != nil
+            }
+            guard canAnswer(account.encryption) else {
                 respond(tx, code: 488, toTag: call.localTag)
+                if canAnswer(.off) {
+                    // Refused for not being encrypted. It never rings, but Recents should show who tried.
+                    call.info.phase = .ended(.notEncrypted)
+                    call.info.endedAt = Date()
+                    emit(call)
+                }
                 return
             }
             call.remoteOffer = offer
@@ -1212,25 +1275,17 @@ public final class SIPAgent: @unchecked Sendable {
             call.answerPending = true
             return
         }
-        let address = mediaAddress(for: session)
         let body: SessionDescription
         if let offer = call.remoteOffer {
-            guard let (answer, negotiated) = SDPNegotiator.answer(to: offer, sessionID: call.sdpSessionID,
-                                                                  version: call.sdpVersion, address: address,
-                                                                  port: session.localPort, codecs: engine.codecs,
-                                                                  localHold: false) else {
+            guard let (answer, negotiated) = makeAnswer(to: offer, for: call, session: session) else {
                 respond(tx, code: 488, toTag: call.localTag)
-                end(call, .incompatibleMedia)
+                end(call, noAudioReason)
                 return
             }
             body = answer
-            call.negotiated = negotiated
-            call.info.codec = negotiated.codec
-            call.info.isRemoteOnHold = negotiated.remoteHold
-            session.apply(negotiated)
+            use(negotiated, for: call)
         } else {
-            body = SDPNegotiator.offer(sessionID: call.sdpSessionID, version: call.sdpVersion, address: address,
-                                       port: session.localPort, codecs: engine.codecs, direction: .sendrecv)
+            body = makeOffer(for: call, session: session, codecs: engine.codecs)
             call.awaitingAckSDP = true
         }
         var ok = SIPMessage.response(to: tx.request, code: 200, toTag: call.localTag)
@@ -1275,13 +1330,14 @@ public final class SIPAgent: @unchecked Sendable {
         guard let call = dialog(for: request) else { return }
         call.okRetransmit?.cancel()
         call.lastOK = nil
-        if call.awaitingAckSDP, request.hasSDP, let sdp = SessionDescription(parsing: request.bodyText),
-           let negotiated = SDPNegotiator.negotiate(answer: sdp, codecs: engine.codecs, localHold: call.localHold) {
-            call.awaitingAckSDP = false
-            call.negotiated = negotiated
-            call.info.codec = negotiated.codec
-            call.media?.apply(negotiated)
+        guard call.awaitingAckSDP, request.hasSDP, !call.isEnded else { return }
+        call.awaitingAckSDP = false
+        if let negotiated = readAnswer(in: request, for: call) {
+            use(negotiated, for: call)
             emit(call)
+        } else if call.negotiated == nil {
+            sendBye(call)
+            end(call, noAudioReason)
         }
     }
 
@@ -1373,9 +1429,7 @@ public final class SIPAgent: @unchecked Sendable {
         call.reinviteInFlight = true
         call.sdpVersion += 1
         let codecs = call.negotiated.map { [$0.codec] } ?? engine.codecs
-        let offer = SDPNegotiator.offer(sessionID: call.sdpSessionID, version: call.sdpVersion,
-                                        address: mediaAddress(for: session), port: session.localPort,
-                                        codecs: codecs, direction: call.localHold ? .sendonly : .sendrecv)
+        let offer = makeOffer(for: call, session: session, codecs: codecs)
         var request = inDialogRequest(call, "INVITE")
         request.add("Contact", contactHeader)
         request.add("Allow", allowHeader)
@@ -1390,13 +1444,7 @@ public final class SIPAgent: @unchecked Sendable {
                 self.send(ack)
                 guard !call.isEnded else { return }
                 if let target = response.contact?.uri { call.remoteTarget = target }
-                if response.hasSDP, let sdp = SessionDescription(parsing: response.bodyText),
-                   let negotiated = SDPNegotiator.negotiate(answer: sdp, codecs: AudioCodec.allCases, localHold: call.localHold) {
-                    call.negotiated = negotiated
-                    call.info.codec = negotiated.codec
-                    call.info.isRemoteOnHold = negotiated.remoteHold
-                    call.media?.apply(negotiated)
-                }
+                if let negotiated = self.readAnswer(in: response, for: call) { self.use(negotiated, for: call) }
             } else if response?.statusCode == 491 {
                 self.after(Double.random(in: 2.1...4.0)) { [weak self, weak call] in
                     guard let self, let call, !call.isEnded else { return }
@@ -1429,27 +1477,18 @@ public final class SIPAgent: @unchecked Sendable {
         }
         if let target = request.contact?.uri { call.remoteTarget = target }
         call.sdpVersion += 1
-        let address = mediaAddress(for: session)
         let body: SessionDescription
         if request.hasSDP {
             guard let offer = SessionDescription(parsing: request.bodyText),
-                  let (answer, negotiated) = SDPNegotiator.answer(to: offer, sessionID: call.sdpSessionID,
-                                                                  version: call.sdpVersion, address: address,
-                                                                  port: session.localPort, codecs: engine.codecs,
-                                                                  localHold: call.localHold) else {
+                  let (answer, negotiated) = makeAnswer(to: offer, for: call, session: session) else {
                 respond(tx, code: 488)
                 return
             }
             body = answer
-            call.negotiated = negotiated
-            call.info.codec = negotiated.codec
-            call.info.isRemoteOnHold = negotiated.remoteHold
-            session.apply(negotiated)
+            use(negotiated, for: call)
         } else {
             let codecs = call.negotiated.map { [$0.codec] } ?? engine.codecs
-            body = SDPNegotiator.offer(sessionID: call.sdpSessionID, version: call.sdpVersion, address: address,
-                                       port: session.localPort, codecs: codecs,
-                                       direction: call.localHold ? .sendonly : .sendrecv)
+            body = makeOffer(for: call, session: session, codecs: codecs)
             call.awaitingAckSDP = true
         }
         var ok = SIPMessage.response(to: request, code: 200)
@@ -1473,17 +1512,11 @@ public final class SIPAgent: @unchecked Sendable {
         }
         call.sdpVersion += 1
         guard let offer = SessionDescription(parsing: request.bodyText),
-              let (answer, negotiated) = SDPNegotiator.answer(to: offer, sessionID: call.sdpSessionID,
-                                                              version: call.sdpVersion, address: mediaAddress(for: session),
-                                                              port: session.localPort, codecs: engine.codecs,
-                                                              localHold: call.localHold) else {
+              let (answer, negotiated) = makeAnswer(to: offer, for: call, session: session) else {
             respond(tx, code: 488)
             return
         }
-        call.negotiated = negotiated
-        call.info.codec = negotiated.codec
-        call.info.isRemoteOnHold = negotiated.remoteHold
-        session.apply(negotiated)
+        use(negotiated, for: call)
         respond(tx, code: 200) { [contactHeader] r in
             r.add("Contact", contactHeader)
             r.add("Content-Type", "application/sdp")

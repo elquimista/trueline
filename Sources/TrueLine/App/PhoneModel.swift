@@ -362,6 +362,9 @@ final class PhoneModel {
         } else {
             switch reason {
             case .missed: outcome = .missed
+            case .notEncrypted where info.direction == .incoming:
+                outcome = .missed
+                detail = "couldn't be encrypted"
             case .declined: outcome = info.direction == .incoming ? .declined : .busy
             case .busy: outcome = .busy
             case .cancelled, .noAnswer: outcome = .cancelled

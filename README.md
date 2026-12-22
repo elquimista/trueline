@@ -15,7 +15,8 @@ A fast, native, lightweight SIP softphone for macOS: audio calls and text messag
   - full keyboard control (⌘N new call, ⇧⌘A answer, ⇧⌘E end, ⇧⌘M mute, ⇧⌘H hold, ⌘1–4 sections)
   - a built-in SIP log for troubleshooting
 - **Updates:** TrueLine asks GitHub once a day whether there's a new release, and installs it when you agree. Turn that off in Settings → General, or check any time with TrueLine → Check for Updates….
-- **Security:** requests from addresses other than your server are ignored by default, which blocks SIP scanners and "ghost calls".
+- **Encrypted calls:** SRTP with keys exchanged in the call setup (SDES; AES-CM-128 with HMAC-SHA1-80 or -32), set per account to Off, When Available or Required. It starts as When Available for TLS accounts and Off for the others, because without TLS the keys can be read on the way. A lock in the call window means both the audio and the call setup are encrypted between your Mac and your phone service; what happens beyond that is up to the service.
+- **Security:** requests from addresses other than your server are ignored by default, which blocks SIP scanners and "ghost calls". Audio keys are left out of the SIP log.
 
 ## Build and run
 
@@ -118,13 +119,12 @@ The microphone is open only while a call needs it, or while you test it in Setti
 
 ## Status and roadmap
 
-The project has 30 tests, including end-to-end flows between two agents through a digest-authenticating proxy: registration, calls with two-way Opus RTP, hold/resume, DTMF, mute, cancel, decline, unknown number, two-way texting and blind transfer.
+The project has 51 tests, including end-to-end flows between two agents through a digest-authenticating proxy: registration, calls with two-way Opus RTP, hold/resume, DTMF, mute, cancel, decline, unknown number, two-way texting and blind transfer. Encrypted calls are tested the same way, with hold/resume, fallback to plain audio and refusal when encryption is required, and the encryption itself is checked against the RFC 3711 test vectors.
 
 Not done yet, in rough priority order:
 
-1. **Interop testing** against your provider(s), Asterisk/FreePBX and FreeSWITCH. Use the SIP log (⌥⌘L) to diagnose anything that doesn't connect.
-2. **SRTP** (SDES, AES-CM-128/HMAC-SHA1-80) for encrypted media alongside TLS.
-3. **ICE** for difficult NATs, and IPv6 for UDP signalling and media (TCP/TLS already handle IPv6).
-4. **Texting through provider APIs:** for providers that only offer SMS over HTTP (Twilio, Telnyx, Bandwidth). The messaging layer is ready for this.
-5. Attended transfer, conferencing, call recording, SUBSCRIBE for voicemail (MWI) when the server doesn't send it unsolicited, and PRACK (100rel).
-6. A notarized release, signed with a Developer ID.
+1. **Interop testing** against your provider(s), Asterisk/FreePBX and FreeSWITCH, including encrypted calls, which haven't been tried with a real provider yet. Use the SIP log (⌥⌘L) to diagnose anything that doesn't connect.
+2. **ICE** for difficult NATs, and IPv6 for UDP signalling and media (TCP/TLS already handle IPv6).
+3. **Texting through provider APIs:** for providers that only offer SMS over HTTP (Twilio, Telnyx, Bandwidth). The messaging layer is ready for this.
+4. Attended transfer, conferencing, call recording, SUBSCRIBE for voicemail (MWI) when the server doesn't send it unsolicited, and PRACK (100rel).
+5. A notarized release, signed with a Developer ID.

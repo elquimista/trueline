@@ -89,6 +89,63 @@ public struct NegotiatedAudio: Equatable, Sendable {
     public var direction: MediaDirection
     /// True when the far end put us on hold.
     public var remoteHold: Bool
+    /// Keys for both directions, when the audio is encrypted.
+    var encryption: EncryptedAudio?
+}
+
+/// How an encrypted stream was agreed.
+struct EncryptedAudio: Equatable, Sendable {
+    var profile: RTPProfile
+    /// Which of the offered `a=crypto` lines was taken.
+    var tag: Int
+    var keys: SRTPKeyPair
+}
+
+/// The transport named on an `m=` line.
+enum RTPProfile: String, Sendable {
+    case plain = "RTP/AVP"
+    case secure = "RTP/SAVP"
+}
+
+/// One `a=crypto` line (RFC 4568): a protection profile and the key its sender will use.
+struct SDPCrypto: Equatable, Sendable {
+    var tag: Int
+    var key: SRTPKey
+
+    init(tag: Int, key: SRTPKey) {
+        self.tag = tag
+        self.key = key
+    }
+
+    /// Nil for anything TrueLine can't honor exactly, so the line is passed over.
+    init?(_ value: String) {
+        let parts = value.split(separator: " ")
+        guard parts.count >= 3, let tag = Int(parts[0]), let suite = SRTPSuite(rawValue: parts[1].uppercased()),
+              parts[2].lowercased().hasPrefix("inline:"),
+              // A window size hint is harmless; other options change how packets are made.
+              parts.dropFirst(3).allSatisfy({ $0.uppercased().hasPrefix("WSH=") }) else { return nil }
+        // inline:<key and salt>[|lifetime][|identifier:length]
+        let fields = parts[2].dropFirst("inline:".count).split(separator: "|")
+        guard let encoded = fields.first, let secret = Data(base64Encoded: String(encoded)),
+              secret.count == SRTPKey.keyLength + SRTPKey.saltLength else { return nil }
+        var identifierLength = 0
+        if let identifier = fields.dropFirst().first(where: { $0.contains(":") }) {
+            guard let length = Int(identifier.split(separator: ":").last ?? ""), (1...128).contains(length) else { return nil }
+            identifierLength = length
+        }
+        self.tag = tag
+        key = SRTPKey(suite: suite, key: Data(secret.prefix(SRTPKey.keyLength)), salt: Data(secret.suffix(SRTPKey.saltLength)),
+                      identifierLength: identifierLength)
+    }
+
+    var attribute: SDPAttribute {
+        SDPAttribute(name: "crypto", value: "\(tag) \(key.suite.rawValue) inline:\((key.key + key.salt).base64EncodedString())")
+    }
+
+    /// The text with every key blanked out, for the SIP log.
+    static func hidingKeys(in text: String) -> String {
+        text.replacing(#/(?i)inline:[^\s|;]+/#, with: "inline:(hidden)")
+    }
 }
 
 // MARK: - Session description
@@ -109,6 +166,8 @@ public struct SDPMedia: Equatable, Sendable {
     func attributeValues(_ name: String) -> [String] {
         attributes.filter { $0.name == name }.compactMap(\.value)
     }
+
+    var crypto: [SDPCrypto] { attributeValues("crypto").compactMap { SDPCrypto($0) } }
 
     func hasAttribute(_ name: String) -> Bool { attributes.contains { $0.name == name } }
 
@@ -237,9 +296,15 @@ enum SDPNegotiator {
     static let dtmfPT8k = 101
     static let dtmfPT48k = 100
 
+    /// An offer of encryption. With the plain profile it is only a suggestion, which the far end may ignore.
+    struct CryptoOffer: Equatable {
+        var profile: RTPProfile
+        var crypto: SDPCrypto
+    }
+
     /// Builds our audio offer.
-    static func offer(sessionID: UInt64, version: UInt64, address: String, port: Int,
-                      codecs: [AudioCodec], direction: MediaDirection) -> SessionDescription {
+    static func offer(sessionID: UInt64, version: UInt64, address: String, port: Int, codecs: [AudioCodec],
+                      direction: MediaDirection, crypto: CryptoOffer? = nil) -> SessionDescription {
         var sdp = SessionDescription(sessionID: sessionID, sessionVersion: version, originAddress: address)
         sdp.connection = address
         var formats = codecs.map { String($0.offerPayloadType) }
@@ -262,21 +327,24 @@ enum SDPNegotiator {
         attrs.append(SDPAttribute(name: "fmtp", value: "\(dtmfPT8k) 0-16"))
         attrs.append(SDPAttribute(name: "ptime", value: "20"))
         attrs.append(SDPAttribute(name: "maxptime", value: "60"))
+        if let crypto { attrs.append(crypto.crypto.attribute) }
         attrs.append(SDPAttribute(name: direction.rawValue, value: nil))
-        sdp.media = [SDPMedia(type: "audio", port: port, proto: "RTP/AVP", formats: formats, attributes: attrs)]
+        sdp.media = [SDPMedia(type: "audio", port: port, proto: (crypto?.profile ?? .plain).rawValue, formats: formats, attributes: attrs)]
         return sdp
     }
 
     /// Answers a remote offer. Returns nil when there is no usable audio stream (respond 488).
+    /// `localKey` gives the key we send with, which stays the same for the whole call.
     static func answer(to offer: SessionDescription, sessionID: UInt64, version: UInt64, address: String,
-                       port: Int, codecs: [AudioCodec], localHold: Bool) -> (SessionDescription, NegotiatedAudio)? {
+                       port: Int, codecs: [AudioCodec], localHold: Bool, encryption: MediaEncryption = .off,
+                       localKey: (SRTPSuite) -> SRTPKey = SRTPKey.random) -> (SessionDescription, NegotiatedAudio)? {
         var sdp = SessionDescription(sessionID: sessionID, sessionVersion: version, originAddress: address)
         sdp.connection = address
         var negotiated: NegotiatedAudio?
+        let chosen = chooseStream(in: offer, codecs: codecs, encryption: encryption)
 
-        for m in offer.media {
-            let usable = negotiated == nil && m.type == "audio" && m.port != 0 && m.proto.uppercased() == "RTP/AVP"
-            if usable, let pick = pickCodec(from: m, supported: codecs) {
+        for (index, m) in offer.media.enumerated() {
+            if let chosen, index == chosen.index, let pick = pickCodec(from: m, supported: codecs) {
                 let remoteDir = m.direction ?? offer.direction ?? .sendrecv
                 let remoteAddress = m.connection ?? offer.connection ?? "0.0.0.0"
                 // The far end holds us when it stops receiving (a=sendonly / a=inactive / c=0.0.0.0).
@@ -297,12 +365,16 @@ enum SDPNegotiator {
                     attrs.append(SDPAttribute(name: "fmtp", value: "\(dtmf.pt) 0-16"))
                 }
                 attrs.append(SDPAttribute(name: "ptime", value: "20"))
+                let encrypted = chosen.crypto.map {
+                    EncryptedAudio(profile: chosen.profile, tag: $0.tag, keys: SRTPKeyPair(local: localKey($0.key.suite), remote: $0.key))
+                }
+                if let encrypted { attrs.append(SDPCrypto(tag: encrypted.tag, key: encrypted.keys.local).attribute) }
                 attrs.append(SDPAttribute(name: ours.rawValue, value: nil))
-                sdp.media.append(SDPMedia(type: "audio", port: port, proto: "RTP/AVP", formats: formats, attributes: attrs))
+                sdp.media.append(SDPMedia(type: "audio", port: port, proto: m.proto, formats: formats, attributes: attrs))
 
                 negotiated = NegotiatedAudio(codec: pick.codec, payloadType: pick.pt, dtmfPayloadType: dtmf?.pt,
                                              dtmfClockRate: dtmf?.rate ?? 8000, remoteAddress: remoteAddress,
-                                             remotePort: m.port, direction: ours, remoteHold: remoteHold)
+                                             remotePort: m.port, direction: ours, remoteHold: remoteHold, encryption: encrypted)
             } else {
                 // Reject this stream but keep the m-line count aligned with the offer.
                 sdp.media.append(SDPMedia(type: m.type, port: 0, proto: m.proto, formats: [m.formats.first ?? "0"]))
@@ -312,10 +384,31 @@ enum SDPNegotiator {
         return (sdp, negotiated)
     }
 
-    /// Reads the far end's answer to our offer.
-    static func negotiate(answer: SessionDescription, codecs: [AudioCodec], localHold: Bool) -> NegotiatedAudio? {
+    /// The audio stream to accept: an encrypted one if we can, whichever order they are offered in.
+    private static func chooseStream(in offer: SessionDescription, codecs: [AudioCodec], encryption: MediaEncryption)
+        -> (index: Int, profile: RTPProfile, crypto: SDPCrypto?)? {
+        var plain: (index: Int, profile: RTPProfile, crypto: SDPCrypto?)?
+        for (index, m) in offer.media.enumerated() where m.type == "audio" && m.port != 0 {
+            guard let profile = RTPProfile(rawValue: m.proto.uppercased()), pickCodec(from: m, supported: codecs) != nil else { continue }
+            if encryption != .off, let crypto = m.crypto.first { return (index, profile, crypto) }
+            if encryption != .required, profile == .plain, plain == nil { plain = (index, profile, nil) }
+        }
+        return plain
+    }
+
+    /// Reads the far end's answer to our offer. Returns nil when it has no usable audio stream, which
+    /// includes one that ignores our encryption when that is required.
+    static func negotiate(answer: SessionDescription, codecs: [AudioCodec], localHold: Bool,
+                          crypto offered: CryptoOffer? = nil, encryption: MediaEncryption = .off) -> NegotiatedAudio? {
         guard let m = answer.media.first(where: { $0.type == "audio" && $0.port != 0 }),
               let pick = pickCodec(from: m, supported: AudioCodec.allCases) else { return nil }
+        var encrypted: EncryptedAudio?
+        if let offered, let accepted = m.crypto.first(where: { $0.tag == offered.crypto.tag && $0.key.suite == offered.crypto.key.suite }) {
+            encrypted = EncryptedAudio(profile: offered.profile, tag: accepted.tag,
+                                       keys: SRTPKeyPair(local: offered.crypto.key, remote: accepted.key))
+        } else if encryption == .required || m.proto.uppercased() == RTPProfile.secure.rawValue {
+            return nil
+        }
         let remoteDir = m.direction ?? answer.direction ?? .sendrecv
         let address = m.connection ?? answer.connection ?? "0.0.0.0"
         // The far end holds us when it stops receiving (a=sendonly / a=inactive / c=0.0.0.0).
@@ -324,7 +417,7 @@ enum SDPNegotiator {
         let dtmf = pickDTMF(from: m, clockRate: pick.codec.clockRate)
         return NegotiatedAudio(codec: pick.codec, payloadType: pick.pt, dtmfPayloadType: dtmf?.pt,
                                dtmfClockRate: dtmf?.rate ?? 8000, remoteAddress: address, remotePort: m.port,
-                               direction: ours, remoteHold: remoteHold)
+                               direction: ours, remoteHold: remoteHold, encryption: encrypted)
     }
 
     private static func pickCodec(from m: SDPMedia, supported: [AudioCodec]) -> (codec: AudioCodec, pt: Int)? {

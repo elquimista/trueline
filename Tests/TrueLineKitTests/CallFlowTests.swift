@@ -50,8 +50,10 @@ final class CallFlowTests: XCTestCase {
         server.stop()
     }
 
-    private func makeAgent(_ user: String, _ password: String, recorder: Recorder) -> SIPAgent {
+    private func makeAgent(_ user: String, _ password: String, recorder: Recorder,
+                           encryption: MediaEncryption? = nil) -> SIPAgent {
         var account = AccountConfiguration()
+        account.chosenEncryption = encryption
         account.username = user
         account.displayName = user.capitalized
         account.domain = "127.0.0.1:\(server.port)"
@@ -194,5 +196,115 @@ final class CallFlowTests: XCTestCase {
         waitUntil { self.bobLog.calls[bobCall]?.phase == .ended(.transferred) }
         let transferred = aliceLog.calls.values.first { $0.transferredFrom == callID }
         XCTAssertEqual(transferred?.phase, .active)
+    }
+
+    // MARK: Encrypted audio
+
+    /// Signs both people in again with these settings.
+    private func use(alice aliceEncryption: MediaEncryption, bob bobEncryption: MediaEncryption) {
+        let done = expectation(description: "signed out")
+        done.expectedFulfillmentCount = 2
+        for agent in [alice!, bob!] { agent.stop { done.fulfill() } }
+        wait(for: [done], timeout: 5)
+        alice = makeAgent("alice", "wonderland", recorder: aliceLog, encryption: aliceEncryption)
+        bob = makeAgent("bob", "builder", recorder: bobLog, encryption: bobEncryption)
+        (aliceLog.registration, bobLog.registration) = (.unregistered, .unregistered)
+        alice.start()
+        bob.start()
+        waitUntil { self.aliceLog.registration == .registered && self.bobLog.registration == .registered }
+    }
+
+    /// Alice calls Bob, who answers; returns once each has heard the other.
+    private func connect(file: StaticString = #filePath, line: UInt = #line) throws -> (alice: UUID, bob: UUID) {
+        let callID = alice.call("bob")
+        waitUntil(file: file, line: line) { self.bobLog.incoming.count == 1 }
+        let incoming = try XCTUnwrap(bobLog.incoming.first, file: file, line: line).id
+        bob.answer(incoming)
+        waitUntil(file: file, line: line) {
+            self.aliceLog.calls[callID]?.phase == .active && self.bobLog.calls[incoming]?.phase == .active
+        }
+        waitForAudio(callID, incoming, file: file, line: line)
+        return (callID, incoming)
+    }
+
+    private func waitForAudio(_ aliceCall: UUID, _ bobCall: UUID, file: StaticString = #filePath, line: UInt = #line) {
+        let before = (alice.quality(for: aliceCall)?.packetsReceived ?? 0, bob.quality(for: bobCall)?.packetsReceived ?? 0)
+        waitUntil(file: file, line: line) {
+            (self.alice.quality(for: aliceCall)?.packetsReceived ?? 0) > before.0 + 25
+                && (self.bob.quality(for: bobCall)?.packetsReceived ?? 0) > before.1 + 25
+        }
+    }
+
+    func testEncryptedCallStaysEncryptedThroughHold() throws {
+        use(alice: .required, bob: .required)
+        SIPTrace.shared.clear()
+        let call = try connect()
+        XCTAssertEqual(aliceLog.calls[call.alice]?.isEncrypted, true)
+        XCTAssertEqual(bobLog.calls[call.bob]?.isEncrypted, true)
+        XCTAssertEqual(aliceLog.calls[call.alice]?.isPrivate, false, "the keys went over UDP in the clear")
+
+        alice.setHold(call.alice, true)
+        waitUntil { self.bobLog.calls[call.bob]?.isRemoteOnHold == true }
+        alice.setHold(call.alice, false)
+        waitUntil { self.bobLog.calls[call.bob]?.isRemoteOnHold == false }
+        bob.setHold(call.bob, true)
+        waitUntil { self.aliceLog.calls[call.alice]?.isRemoteOnHold == true }
+        bob.setHold(call.bob, false)
+        waitUntil { self.aliceLog.calls[call.alice]?.isRemoteOnHold == false }
+        waitForAudio(call.alice, call.bob)
+        XCTAssertEqual(aliceLog.calls[call.alice]?.isEncrypted, true)
+        XCTAssertEqual(bobLog.calls[call.bob]?.isEncrypted, true)
+
+        XCTAssertTrue(server.sessionDescriptions.allSatisfy { $0.contains("RTP/SAVP") && !$0.contains("RTP/AVP") })
+        let keys = Set(server.sessionDescriptions.compactMap { SessionDescription(parsing: $0)?.media.first?.crypto.first?.key.key })
+        let log = SIPTrace.shared.snapshot().map(\.text).joined()
+        XCTAssertTrue(log.contains("inline:(hidden)"))
+        for description in server.sessionDescriptions {
+            let secret = try XCTUnwrap(description.firstMatch(of: #/inline:(\S+)/#)).output.1
+            XCTAssertFalse(log.contains(secret))
+        }
+        XCTAssertGreaterThanOrEqual(keys.count, 2, "each side has its own key")
+    }
+
+    func testEncryptionWhenAvailable() throws {
+        use(alice: .whenAvailable, bob: .whenAvailable)
+        let call = try connect()
+        XCTAssertEqual(aliceLog.calls[call.alice]?.isEncrypted, true)
+        XCTAssertEqual(bobLog.calls[call.bob]?.isEncrypted, true)
+    }
+
+    func testFallsBackToPlainAudio() throws {
+        use(alice: .whenAvailable, bob: .off)
+        let call = try connect()
+        XCTAssertEqual(aliceLog.calls[call.alice]?.isEncrypted, false)
+        XCTAssertEqual(bobLog.calls[call.bob]?.isEncrypted, false)
+        alice.setHold(call.alice, true)
+        waitUntil { self.bobLog.calls[call.bob]?.isRemoteOnHold == true }
+        alice.setHold(call.alice, false)
+        waitUntil { self.bobLog.calls[call.bob]?.isRemoteOnHold == false }
+        waitForAudio(call.alice, call.bob)
+    }
+
+    func testRequiredEncryptionRefusesToCallWithoutIt() {
+        use(alice: .required, bob: .off)
+        let callID = alice.call("bob")
+        waitUntil { self.aliceLog.calls[callID]?.phase == .ended(.notEncrypted) }
+        XCTAssertTrue(bobLog.incoming.isEmpty)
+        XCTAssertTrue(server.sessionDescriptions.allSatisfy { !$0.contains("RTP/AVP") })
+    }
+
+    func testRequiredEncryptionRefusesPlainCallers() {
+        use(alice: .off, bob: .required)
+        let callID = alice.call("bob")
+        waitUntil { self.aliceLog.calls[callID]?.phase == .ended(.incompatibleMedia) }
+        waitUntil { self.bobLog.calls.values.first?.phase == .ended(.notEncrypted) }
+        XCTAssertEqual(bobLog.calls.values.first?.remoteUser, "alice")
+        XCTAssertTrue(bobLog.incoming.isEmpty, "it must not ring")
+    }
+
+    func testKeysAreNotSentWithoutTLSUnlessAskedFor() throws {
+        _ = try connect()
+        XCTAssertFalse(server.sessionDescriptions.isEmpty)
+        XCTAssertTrue(server.sessionDescriptions.allSatisfy { !$0.contains("crypto") && !$0.contains("RTP/SAVP") })
     }
 }

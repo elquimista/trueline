@@ -21,6 +21,21 @@ public enum SIPTransportKind: String, Codable, CaseIterable, Identifiable, Senda
     var isReliable: Bool { self != .udp }
 }
 
+/// Whether call audio is encrypted (SRTP). The keys travel in the call setup, so it is only
+/// private when that is encrypted too, with TLS.
+public enum MediaEncryption: String, Codable, CaseIterable, Identifiable, Sendable {
+    case off, whenAvailable, required
+
+    public var id: String { rawValue }
+    public var displayName: String {
+        switch self {
+        case .off: return "Off"
+        case .whenAvailable: return "When Available"
+        case .required: return "Required"
+        }
+    }
+}
+
 /// Everything needed to sign in to a SIP account. The password lives in the Keychain, not here.
 public struct AccountConfiguration: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID = UUID()
@@ -36,6 +51,8 @@ public struct AccountConfiguration: Codable, Identifiable, Hashable, Sendable {
     /// Optional outbound proxy, `host[:port]`.
     public var outboundProxy: String = ""
     public var transport: SIPTransportKind = .udp
+    /// The choice made in Settings; nil follows the transport. See `encryption`.
+    public var chosenEncryption: MediaEncryption?
     public var registers: Bool = true
     public var registrationInterval: Int = 300
     public var isEnabled: Bool = true
@@ -55,7 +72,7 @@ public struct AccountConfiguration: Codable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, label, displayName, username, authUsername, domain, outboundProxy, transport, registers,
              registrationInterval, isEnabled, stunServer, allowInsecureTLS, acceptCallsFromAnyAddress,
-             voicemailNumber, messagingEnabled
+             voicemailNumber, messagingEnabled, chosenEncryption
     }
 
     public init(from decoder: Decoder) throws {
@@ -69,6 +86,7 @@ public struct AccountConfiguration: Codable, Identifiable, Hashable, Sendable {
         domain = try c.decodeIfPresent(String.self, forKey: .domain) ?? d.domain
         outboundProxy = try c.decodeIfPresent(String.self, forKey: .outboundProxy) ?? d.outboundProxy
         transport = try c.decodeIfPresent(SIPTransportKind.self, forKey: .transport) ?? d.transport
+        chosenEncryption = try c.decodeIfPresent(MediaEncryption.self, forKey: .chosenEncryption)
         registers = try c.decodeIfPresent(Bool.self, forKey: .registers) ?? d.registers
         registrationInterval = try c.decodeIfPresent(Int.self, forKey: .registrationInterval) ?? d.registrationInterval
         isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? d.isEnabled
@@ -78,6 +96,9 @@ public struct AccountConfiguration: Codable, Identifiable, Hashable, Sendable {
         voicemailNumber = try c.decodeIfPresent(String.self, forKey: .voicemailNumber) ?? d.voicemailNumber
         messagingEnabled = try c.decodeIfPresent(Bool.self, forKey: .messagingEnabled) ?? d.messagingEnabled
     }
+
+    /// Encryption for call audio. Without TLS the keys would be readable on the way, so then it has to be asked for.
+    public var encryption: MediaEncryption { chosenEncryption ?? (transport == .tls ? .whenAvailable : .off) }
 
     /// The domain without a port.
     public var domainHost: String { parseHostPort(domain)?.host ?? domain }
@@ -129,6 +150,7 @@ public enum CallEndReason: Equatable, Sendable {
     case noResponse
     case notConnected
     case incompatibleMedia
+    case notEncrypted
     case authenticationFailed
     case transferred
     case invalidNumber
@@ -149,6 +171,7 @@ public enum CallEndReason: Equatable, Sendable {
         case .noResponse: return "No response from server"
         case .notConnected: return "Not connected to your phone service"
         case .incompatibleMedia: return "No compatible audio format"
+        case .notEncrypted: return "The call couldn't be encrypted"
         case .authenticationFailed: return "Authentication failed"
         case .transferred: return "Transferred"
         case .invalidNumber: return "Invalid number"
@@ -200,6 +223,12 @@ public struct CallInfo: Identifiable, Equatable, Sendable {
     public var isOnHold = false
     public var isRemoteOnHold = false
     public var codec: AudioCodec?
+    /// The audio is encrypted in both directions.
+    public var isEncrypted = false
+    /// The call setup, and so the audio keys in it, goes over TLS.
+    public var isSetupEncrypted = false
+    /// Nobody between this Mac and the phone service can listen in.
+    public var isPrivate: Bool { isEncrypted && isSetupEncrypted }
     public var transfer: TransferState = .none
     /// Set when this call was started because the far end transferred us.
     public var transferredFrom: UUID?
