@@ -16,6 +16,9 @@ enum Preferences {
     static let settingsTab = "settingsTab"
     static let defaultAccount = "defaultAccount"
     static let messageSounds = "messageSounds"
+    static let checkForUpdates = "checkForUpdates"
+    static let lastUpdateCheck = "lastUpdateCheck"
+    static let skippedVersion = "skippedVersion"
 
     static func register() {
         UserDefaults.standard.register(defaults: [
@@ -24,6 +27,7 @@ enum Preferences {
             confirmLinkCalls: true,
             ringVolume: 0.8,
             messageSounds: true,
+            checkForUpdates: true,
         ])
     }
 }

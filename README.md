@@ -14,6 +14,7 @@ A fast, native, lightweight SIP softphone for macOS: audio calls and text messag
   - Dock badges, Do Not Disturb, launch at login
   - full keyboard control (⌘N new call, ⇧⌘A answer, ⇧⌘E end, ⇧⌘M mute, ⇧⌘H hold, ⌘1–4 sections)
   - a built-in SIP log for troubleshooting
+- **Updates:** TrueLine asks GitHub once a day whether there's a new release, and installs it when you agree. Turn that off in Settings → General, or check any time with TrueLine → Check for Updates….
 - **Security:** requests from addresses other than your server are ignored by default, which blocks SIP scanners and "ghost calls".
 
 ## Build and run
@@ -43,6 +44,8 @@ git push origin v1.0.0
 ```
 
 The tag sets the app version (`v1.2.3` → 1.2.3), and the number of commits becomes the build number. Local builds follow the same rule, taking the version from the latest tag, so a local build and a release of the same commit match. A tag with a suffix, such as `v1.1.0-beta.1`, is published as a pre-release.
+
+The app updates itself from the latest release that isn't a pre-release. It only installs an app signed by the same team as itself, so releases must stay signed with a certificate from that team. Ad-hoc-signed copies can't check that and offer the download page instead, and `TrueLine Dev` doesn't check for updates.
 
 How a release is signed depends on the certificate in the repository's secrets:
 
@@ -115,7 +118,7 @@ The microphone is open only while a call needs it, or while you test it in Setti
 
 ## Status and roadmap
 
-The engine is covered by 24 tests, including end-to-end flows between two agents through a digest-authenticating proxy: registration, calls with two-way Opus RTP, hold/resume, DTMF, mute, cancel, decline, unknown number, two-way texting and blind transfer.
+The project has 30 tests, including end-to-end flows between two agents through a digest-authenticating proxy: registration, calls with two-way Opus RTP, hold/resume, DTMF, mute, cancel, decline, unknown number, two-way texting and blind transfer.
 
 Not done yet, in rough priority order:
 
@@ -124,4 +127,4 @@ Not done yet, in rough priority order:
 3. **ICE** for difficult NATs, and IPv6 for UDP signalling and media (TCP/TLS already handle IPv6).
 4. **Texting through provider APIs:** for providers that only offer SMS over HTTP (Twilio, Telnyx, Bandwidth). The messaging layer is ready for this.
 5. Attended transfer, conferencing, call recording, SUBSCRIBE for voicemail (MWI) when the server doesn't send it unsolicited, and PRACK (100rel).
-6. A signed and notarized release with automatic updates.
+6. A notarized release, signed with a Developer ID.

@@ -43,6 +43,12 @@ struct TrueLineCommands: Commands {
     @Environment(\.openSettings) private var openSettings
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            if Updater.isSupported {
+                Button("Check for Updates…") { Updater.shared.checkNow() }
+            }
+        }
+
         CommandGroup(replacing: .newItem) {
             Button("New Call") {
                 model.showMainWindow()

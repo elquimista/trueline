@@ -32,5 +32,10 @@ let package = Package(
             dependencies: ["TrueLineKit"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .testTarget(
+            name: "TrueLineTests",
+            dependencies: ["TrueLine"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

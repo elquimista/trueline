@@ -337,6 +337,8 @@ private struct GeneralSettings: View {
     @AppStorage(Preferences.showMenuBarExtra) private var showMenuBarExtra = true
     @AppStorage(Preferences.confirmLinkCalls) private var confirmLinkCalls = true
     @AppStorage(Preferences.messageSounds) private var messageSounds = true
+    @AppStorage(Preferences.checkForUpdates) private var checkForUpdates = true
+    @AppStorage(Preferences.lastUpdateCheck) private var lastUpdateCheck = 0.0
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var defaultHandlerMessage: String?
 
@@ -370,8 +372,28 @@ private struct GeneralSettings: View {
                 Text("Open tel:, sip: and callto: links on web pages in TrueLine.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
+            if Updater.isSupported {
+                Section("Updates") {
+                    Toggle("Check for updates every day", isOn: $checkForUpdates)
+                    LabeledContent {
+                        Button("Check Now") { Updater.shared.checkNow() }
+                    } label: {
+                        Text("TrueLine \(Updater.currentVersion)")
+                        Text(lastUpdateCheck > 0 ? "Last checked \(lastCheckText)" : "Not checked yet")
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
+    }
+
+    private var lastCheckText: String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        formatter.doesRelativeDateFormatting = true
+        formatter.formattingContext = .middleOfSentence
+        return formatter.string(from: Date(timeIntervalSince1970: lastUpdateCheck))
     }
 
     private func makeDefaultHandler() {
