@@ -488,13 +488,13 @@ private struct NewMessageView: View {
                 Spacer()
             }
             Divider()
-            Composer(placeholder: "Message", draft: Drafts.newMessage) { text in
+            Composer(placeholder: "Message", draft: Drafts.newMessage, takesFocus: !model.newMessageRecipient.isEmpty) { text in
                 guard model.sendMessage(text, to: model.newMessageRecipient, accountID: accountID) else { return }
                 model.composingNewMessage = false
                 model.drafts.clearNewMessage()
             }
         }
-        .onAppear { toFocused = model.newMessageRecipient.isEmpty }
+        .focusOnAppear($toFocused, when: model.newMessageRecipient.isEmpty)
     }
 }
 
@@ -506,46 +506,28 @@ private struct RecipientSuggestions: View {
     var choose: (String, UUID?) -> Void
 
     var body: some View {
-        let recent = model.recentPeople(matching: query)
-        let known = Set(recent.map(\.id))
-        let contacts = model.contacts.contact(for: query) == nil
-            ? model.contacts.search(query, limit: 6).filter { !known.contains(PhoneNumber.matchKey($0.1.value)) } : []
-        if recent.isEmpty && contacts.isEmpty {
+        // A contact's whole number needs no more contacts.
+        let found = model.suggestions(for: query, recent: 4, contacts: model.contacts.contact(for: query) == nil ? 6 : 0)
+        if found.recent.isEmpty && found.contacts.isEmpty {
             Spacer()
         } else {
             List {
-                if !recent.isEmpty {
-                    Section("Recent") {
-                        ForEach(recent) { person in
-                            let contact = model.contacts.contact(for: person.peer)
-                            let number = PhoneNumber.pretty(person.peer)
-                            row(name: person.name, avatar: contact?.name ?? (person.name == number ? "" : person.name),
-                                image: contact?.thumbnail, detail: person.name == number ? person.lastContact() : "\(number) · \(person.lastContact())") {
-                                choose(person.peer, person.accountID)
-                            }
-                        }
-                    }
-                }
-                if !contacts.isEmpty {
-                    Section("Contacts") {
-                        ForEach(contacts, id: \.1.id) { contact, number in
-                            row(name: contact.name, avatar: contact.name, image: contact.thumbnail,
-                                detail: "\(number.label) · \(number.value)") { choose(number.value, nil) }
-                        }
-                    }
-                }
+                if !found.recent.isEmpty { Section("Recent") { ForEach(found.recent, content: row) } }
+                if !found.contacts.isEmpty { Section("Contacts") { ForEach(found.contacts, content: row) } }
             }
             .listStyle(.inset(alternatesRowBackgrounds: false))
         }
     }
 
-    private func row(name: String, avatar: String, image: Data?, detail: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func row(_ person: Suggestion) -> some View {
+        Button {
+            choose(person.number, person.accountID)
+        } label: {
             HStack(spacing: 10) {
-                Avatar(name: avatar, imageData: image, size: 28)
+                Avatar(name: person.avatarName, imageData: person.image, size: 28)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(name).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                    Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(person.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    Text(person.detail).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                 Spacer(minLength: 0)
@@ -564,6 +546,8 @@ struct Composer: View {
     var placeholder: String
     /// Where the text is kept until it has been sent.
     var draft: String
+    /// Put the cursor here when it appears.
+    var takesFocus = true
     var onSend: (String) -> Void
     @FocusState private var focused: Bool
 
@@ -592,10 +576,7 @@ struct Composer: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .onAppear {
-            focused = true
-            continueDraft()
-        }
+        .focusOnAppear($focused, when: takesFocus, then: continueDraft)
     }
 
     /// Focusing a text field selects everything in it, so the next key would replace the draft.

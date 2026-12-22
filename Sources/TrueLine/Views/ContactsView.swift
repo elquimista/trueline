@@ -40,11 +40,21 @@ struct ContactsView: View {
                                     Text(contact.organization).font(.system(size: 11)).foregroundStyle(.secondary)
                                 }
                             }
+                            // Otherwise the line starts at the avatar's initials.
+                            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                         }
                         .tag(contact.id)
                         .contextMenu {
                             ForEach(contact.numbers) { number in
                                 Button("Call \(number.label) \(number.value)") { model.call(number.value) }
+                            }
+                            if !model.messagingAccounts.isEmpty {
+                                Divider()
+                                ForEach(contact.numbers) { number in
+                                    Button(contact.numbers.count == 1 ? "Send Message" : "Send Message to \(number.label) \(number.value)") {
+                                        model.startConversation(with: number.value)
+                                    }
+                                }
                             }
                         }
                     }
@@ -56,7 +66,8 @@ struct ContactsView: View {
                         }
                     }
 
-                    Group {
+                    // Not a Group: the split view would see a new pane for each contact, and reset the widths.
+                    ZStack {
                         if let contact = model.contacts.contacts.first(where: { $0.id == selection }) {
                             ContactCard(contact: contact)
                         } else {

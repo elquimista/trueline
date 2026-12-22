@@ -96,6 +96,11 @@ final class MessageTests: XCTestCase {
         XCTAssertEqual(find("723").map(\.peer), ["72345"])
         XCTAssertEqual(find("  "), [])
         XCTAssertEqual(find("ma")[0].lastContact(now: now), "called today")
+
+        let calledBack = RecentPerson.matching("maya", conversations: [], history: [call("4155550134", ago: 10), call("+14155550134", ago: 200, name: "Maya Ortiz")],
+                                               limit: 4) { $1 ?? $0 }
+        XCTAssertEqual(calledBack.map(\.name), ["Maya Ortiz"], "still known by name after calling them back")
+        XCTAssertEqual(calledBack.map(\.peer), ["4155550134"])
     }
 
     func testSearchFindsEveryText() {
@@ -158,6 +163,17 @@ final class MessageTests: XCTestCase {
             print("SEARCH '\(query)': \(time)")
             XCTAssertLessThan(time, .seconds(1), query)
         }
+    }
+
+    func testReturnCallsThePersonTyped() {
+        let people = [("Rita Reception", "+14155550134"), ("Reception", "reception"), ("Maya Ortiz", "+15105550134")].map { name, number in
+            Suggestion(id: number, name: name, avatarName: name, detail: "", number: number)
+        }
+        func call(_ text: String) -> String? { Suggestion.toCall(text, from: people)?.number }
+        XCTAssertEqual(call("rec"), "+14155550134", "the first one")
+        XCTAssertEqual(call("Reception"), "reception", "a phone with exactly that name")
+        for text in ["510555", "+1 (510) 555-0134", "*97", "rita@example.com", "sip:rita"] { XCTAssertNil(call(text), "\(text) is dialed as typed") }
+        XCTAssertNil(Suggestion.toCall("zoe", from: []))
     }
 
     func testDraftsStayWithTheirConversation() throws {

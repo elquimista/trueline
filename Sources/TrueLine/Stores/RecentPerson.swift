@@ -1,7 +1,7 @@
 import Foundation
 import TrueLineKit
 
-/// Someone you texted or talked to, suggested when writing a new message.
+/// Someone you texted or talked to, suggested when calling or writing.
 struct RecentPerson: Identifiable, Equatable {
     var accountID: UUID
     var peer: String
@@ -38,9 +38,15 @@ struct RecentPerson: Identifiable, Equatable {
         let called = history.map { (account: $0.accountID, peer: $0.remoteUser, name: $0.remoteName, date: $0.startedAt, call: true) }
         var found: [RecentPerson] = []
         var seen = Set<String>()
-        for person in (texted + called).sorted(by: { $0.date > $1.date }) {
-            guard !withheld.contains(person.peer.lowercased()), seen.insert(PhoneNumber.matchKey(person.peer)).inserted else { continue }
-            let shown = name(person.peer, person.name)
+        let people = (texted + called).sorted { $0.date > $1.date }.map { (key: PhoneNumber.matchKey($0.peer), person: $0) }
+        // Calling someone back doesn't say who they are, but their own calls and texts may.
+        var names: [String: String] = [:]
+        for (key, person) in people where names[key] == nil {
+            if let name = person.name, !name.trimmingCharacters(in: .whitespaces).isEmpty { names[key] = name }
+        }
+        for (key, person) in people {
+            guard !withheld.contains(person.peer.lowercased()), seen.insert(key).inserted else { continue }
+            let shown = name(person.peer, names[key])
             guard MessageSearch.person(shown, number: person.peer, matches: query) else { continue }
             found.append(RecentPerson(accountID: person.account, peer: person.peer, name: shown, date: person.date, wasCall: person.call))
             if found.count == limit { break }

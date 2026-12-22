@@ -5,6 +5,8 @@ struct KeypadView: View {
     @Environment(PhoneModel.self) private var model
     @FocusState private var fieldFocused: Bool
     @State private var accountID: UUID?
+    /// The number as the keys on screen left it.
+    @State private var clicked = ""
 
     private let keys: [(String, String)] = [
         ("1", ""), ("2", "ABC"), ("3", "DEF"),
@@ -31,7 +33,10 @@ struct KeypadView: View {
                 }
                 .padding(.horizontal, 8)
 
-                suggestions
+                // They push the keys down, so not while someone is clicking those.
+                if model.dialText != clicked {
+                    CallSuggestions(query: model.dialText) { model.call($0, from: selectedAccount?.id) }
+                }
 
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(76), spacing: 18), count: 3), spacing: 14) {
                     ForEach(keys, id: \.0) { key in
@@ -60,6 +65,7 @@ struct KeypadView: View {
 
                     Button {
                         if !model.dialText.isEmpty { model.dialText.removeLast() }
+                        clicked = model.dialText
                     } label: {
                         Image(systemName: "delete.left.fill")
                             .font(.system(size: 18))
@@ -79,7 +85,7 @@ struct KeypadView: View {
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Keypad")
-        .onAppear { fieldFocused = true }
+        .focusOnAppear($fieldFocused)
         .onChange(of: model.dialFocusToken) { fieldFocused = true }
     }
 
@@ -124,37 +130,6 @@ struct KeypadView: View {
     }
 
     @ViewBuilder
-    private var suggestions: some View {
-        let matches = model.contacts.search(model.dialText, limit: 3)
-        if !matches.isEmpty && model.contacts.contact(for: model.dialText) == nil {
-            VStack(spacing: 2) {
-                ForEach(matches, id: \.1.id) { contact, number in
-                    Button {
-                        model.dialText = number.value
-                        placeCall()
-                    } label: {
-                        HStack(spacing: 10) {
-                            Avatar(name: contact.name, imageData: contact.thumbnail, size: 26)
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(contact.name).font(.system(size: 12.5, weight: .medium))
-                                Text("\(number.label) · \(number.value)").font(.system(size: 11)).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "phone.fill").foregroundStyle(Color.callGreen).font(.system(size: 12))
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SuggestionButtonStyle())
-                }
-            }
-            .padding(4)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
-        }
-    }
-
-    @ViewBuilder
     private var voicemailButton: some View {
         if let account = selectedAccount {
             let status = model.voicemail[account.id]
@@ -173,6 +148,7 @@ struct KeypadView: View {
 
     private func append(_ digit: String) {
         model.dialText += digit
+        clicked = model.dialText
         fieldFocused = true
     }
 
@@ -183,7 +159,47 @@ struct KeypadView: View {
             if let last = model.history.first(where: { $0.direction == .outgoing }) { model.dialText = last.remoteUser }
             return
         }
-        model.call(text, from: selectedAccount?.id)
+        let person = Suggestion.toCall(text.trimmingCharacters(in: .whitespaces), from: model.callSuggestions(for: text))
+        model.call(person?.number ?? text, from: selectedAccount?.id)
+    }
+}
+
+/// People to call: those you were in touch with lately, then your other contacts.
+private struct CallSuggestions: View {
+    @Environment(PhoneModel.self) private var model
+    var query: String
+    var call: (String) -> Void
+
+    var body: some View {
+        let people = model.callSuggestions(for: query)
+        let toCall = Suggestion.toCall(query.trimmingCharacters(in: .whitespaces), from: people)?.id
+        if !people.isEmpty {
+            VStack(spacing: 2) { ForEach(people) { row($0, isNext: $0.id == toCall) } }
+                .padding(4)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+        }
+    }
+
+    /// `isNext` marks the one Return calls.
+    private func row(_ person: Suggestion, isNext: Bool) -> some View {
+        Button {
+            call(person.number)
+        } label: {
+            HStack(spacing: 10) {
+                Avatar(name: person.avatarName, imageData: person.image, size: 26)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(person.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                    Text(person.detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "phone.fill").foregroundStyle(Color.callGreen).font(.system(size: 12))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SuggestionButtonStyle())
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(isNext ? 0.09 : 0)))
     }
 }
 

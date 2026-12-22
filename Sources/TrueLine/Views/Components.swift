@@ -300,3 +300,22 @@ extension View {
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in action() }
     }
 }
+
+// MARK: - Focus
+
+extension View {
+    /// Puts the cursor in this field when it appears. The field it replaces can take the focus with it
+    /// as it goes, so this makes sure for a moment that it stays.
+    func focusOnAppear(_ focused: FocusState<Bool>.Binding, when wanted: Bool = true, then: @escaping @MainActor () -> Void = {}) -> some View {
+        task {
+            guard wanted else { return }
+            for _ in 0..<5 {
+                if !focused.wrappedValue {
+                    focused.wrappedValue = true
+                    then()
+                }
+                guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+            }
+        }
+    }
+}
