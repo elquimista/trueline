@@ -196,21 +196,22 @@ struct WelcomeView: View {
     }
 }
 
-/// The TrueLine mark, drawn in SwiftUI so it's crisp at any size.
+/// The app's own icon, sized by its artwork. macOS picks the version drawn for each size.
 struct AppGlyph: View {
     var size: CGFloat
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
-                .fill(LinearGradient(colors: [Color(red: 0.20, green: 0.82, blue: 0.50), Color(red: 0.05, green: 0.55, blue: 0.38)],
-                                     startPoint: .top, endPoint: .bottom))
-            Image(systemName: "phone.fill")
-                .font(.system(size: size * 0.46, weight: .semibold))
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
-        }
-        .frame(width: size, height: size)
-        .shadow(color: .black.opacity(0.18), radius: size * 0.08, y: size * 0.04)
+        // The icon's artwork fills 824 of its 1024 points; the rest is room for the shadow.
+        let full = size * 1024 / 824
+        Image(nsImage: icon(size: full))
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+
+    /// SwiftUI picks an icon's pixels by the image's own size, so scaling the view instead would blur it.
+    private func icon(size: CGFloat) -> NSImage {
+        guard let icon = NSApplication.shared.applicationIconImage?.copy() as? NSImage else { return NSImage() }
+        icon.size = NSSize(width: size, height: size)
+        return icon
     }
 }
