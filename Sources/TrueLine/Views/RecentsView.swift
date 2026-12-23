@@ -107,7 +107,7 @@ struct RecentsView: View {
         let record = group.latest
         Button("Call \(PhoneNumber.pretty(record.remoteUser))") { model.call(record.remoteUser, from: record.accountID) }
         if !model.messagingAccounts.isEmpty {
-            Button("Send Message") { model.startConversation(with: record.remoteUser) }
+            Button("Send Message") { model.startConversation(with: record.remoteUser, from: record.accountID) }
         }
         Button("Copy Number") {
             NSPasteboard.general.clearContents()
@@ -152,7 +152,7 @@ private struct RecentRow: View {
             if hovering {
                 HStack(spacing: 6) {
                     if !model.messagingAccounts.isEmpty {
-                        RowIconButton(symbol: "message.fill", help: "Message") { model.startConversation(with: record.remoteUser) }
+                        RowIconButton(symbol: "message.fill", help: "Message") { model.startConversation(with: record.remoteUser, from: record.accountID) }
                     }
                     RowIconButton(symbol: "phone.fill", help: "Call back", tint: .callGreen) {
                         model.call(record.remoteUser, from: record.accountID)

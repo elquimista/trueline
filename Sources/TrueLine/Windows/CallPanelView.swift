@@ -90,6 +90,7 @@ private struct IncomingCallCard: View {
                         model.answer(call.id)
                     }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
+                    if model.canText(call) { replyMenu }
                 }
             }
             .padding(14)
@@ -99,6 +100,33 @@ private struct IncomingCallCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Incoming call from \(model.displayName(for: call))")
+    }
+
+    /// Declines with a text.
+    private var replyMenu: some View {
+        Menu {
+            Section("Decline and Send") {
+                ForEach(QuickReply.texts, id: \.self) { text in
+                    Button(text) { model.decline(call, saying: text) }
+                }
+            }
+            Button("Write Your Own…") {
+                model.decline(call.id)
+                model.openConversation(with: call)
+            }
+        } label: {
+            Image(systemName: "message.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Color.primary.opacity(0.1)))
+                .contentShape(Circle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Decline with a text")
+        .accessibilityLabel("Decline with a text")
     }
 
     private var subtitle: String {
@@ -235,8 +263,9 @@ private struct ActiveCallCard: View {
     }
 
     private var controls: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
+        let canText = model.canText(call)
+        return VStack(spacing: 10) {
+            HStack(spacing: canText ? 3 : 8) {
                 CallControlButton(title: call.isMuted ? "Unmute" : "Mute",
                                   symbol: call.isMuted ? "mic.slash.fill" : "mic.fill",
                                   isOn: call.isMuted) { model.toggleMute(call.id) }
@@ -257,6 +286,9 @@ private struct ActiveCallCard: View {
                     showTransfer = true
                     CallPanelController.shared.makeKey()
                     transferFocused = true
+                }
+                if canText {
+                    CallControlButton(title: "Message", symbol: "message.fill") { model.openConversation(with: call) }
                 }
             }
             if call.phase == .active && !call.isMuted && !call.isOnHold {

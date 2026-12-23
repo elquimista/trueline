@@ -60,6 +60,8 @@ final class PhoneModel {
         get { drafts.recipient }
         set { drafts.recipient = newValue }
     }
+    /// The account to send it from. The first one, unless something else was chosen.
+    var newMessageAccountID: UUID?
     /// What has been typed but not sent.
     var drafts = Drafts() {
         didSet { if drafts != oldValue { saveDraftsSoon() } }
@@ -465,6 +467,23 @@ final class PhoneModel {
         agent(for: info)?.decline(id)
     }
 
+    func canText(_ call: CallInfo) -> Bool {
+        guard let account = messagingAccounts.first(where: { $0.id == call.accountID }) else { return false }
+        return QuickReply.canReach(call.remoteUser, voicemail: account.voicemailNumber)
+    }
+
+    /// Takes the call rather than its id, as they still want to hear why if they gave up just before.
+    func decline(_ call: CallInfo, saying text: String) {
+        decline(call.id)
+        sendMessage(text, to: call.remoteUser, accountID: call.accountID, showing: false)
+    }
+
+    /// Opens the conversation with the person on this call.
+    func openConversation(with call: CallInfo) {
+        showMainWindow()
+        startConversation(with: call.remoteUser, from: call.accountID)
+    }
+
     func hangup(_ id: UUID) {
         guard let info = calls.first(where: { $0.id == id }) else { return }
         agent(for: info)?.hangup(id)
@@ -630,8 +649,9 @@ final class PhoneModel {
     var unreadCount: Int { messages.filter { !$0.isOutgoing && !$0.isRead }.count }
 
     /// Whether the message was accepted. How it goes from there shows in its status.
+    /// With `showing` false, it leaves whatever is open in Messages alone.
     @discardableResult
-    func sendMessage(_ text: String, to peer: String, accountID: UUID? = nil) -> Bool {
+    func sendMessage(_ text: String, to peer: String, accountID: UUID? = nil, showing: Bool = true) -> Bool {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let recipient = PhoneNumber.dialString(peer)
         guard !body.isEmpty, !recipient.isEmpty else { return false }
@@ -644,8 +664,9 @@ final class PhoneModel {
                                   status: .sending, isRead: true)
         messages.append(message)
         submit(message, to: agent)
-        selectedConversation = message.conversationKey
         Storage.save(messages, to: "messages.json")
+        guard showing else { return true }
+        selectedConversation = message.conversationKey
         markRead(message.conversationKey) // Whoever answers has read it.
         return true
     }
@@ -665,7 +686,9 @@ final class PhoneModel {
         guard withdrawMessages(from: message.accountID, where: { $0 == message.id }).contains(message.id) else { return }
         messages.removeAll { $0.id == message.id }
         // If it was the only one, there's no conversation left to edit it in.
-        if !messages.contains(where: { $0.conversationKey == message.conversationKey }) { startConversation(with: message.peer) }
+        if !messages.contains(where: { $0.conversationKey == message.conversationKey }) {
+            startConversation(with: message.peer, from: message.accountID)
+        }
         let key = composingNewMessage ? Drafts.newMessage : selectedConversation ?? message.conversationKey
         if drafts[key].isEmpty { drafts[key] = message.text }
         Storage.save(messages, to: "messages.json")
@@ -756,9 +779,10 @@ final class PhoneModel {
         refreshBadges()
     }
 
-    func startConversation(with peer: String) {
+    /// `accountID` is the one to write from, if texting is on for it.
+    func startConversation(with peer: String, from accountID: UUID? = nil) {
         section = .messages
-        let account = messagingAccounts.first
+        let account = messagingAccounts.first { $0.id == accountID } ?? messagingAccounts.first
         if let account {
             let key = Conversation.key(accountID: account.id, peer: peer)
             if messages.contains(where: { $0.conversationKey == key }) {
@@ -767,8 +791,10 @@ final class PhoneModel {
                 return
             }
         }
-        let accountID = account?.id ?? UUID()
-        drafts.startNewMessage(to: peer) { Conversation.key(accountID: accountID, peer: $0) }
+        // An unfinished message to someone else goes to their conversation, which may be on another account.
+        let newID = account?.id ?? UUID(), oldID = newMessageAccountID ?? messagingAccounts.first?.id ?? newID
+        drafts.startNewMessage(to: peer) { Conversation.key(accountID: $0 == peer ? newID : oldID, peer: $0) }
+        if !peer.isEmpty || drafts.recipient.isEmpty { newMessageAccountID = account?.id }
         composingNewMessage = true
         selectedConversation = nil
     }
@@ -818,6 +844,9 @@ final class PhoneModel {
     func personName(for user: String, name: String?, account: UUID?) -> String? {
         if let contact = contacts.name(for: user) { return contact }
         if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { return name }
+        // A call only joins the others once it's over.
+        let current = calls.first { $0.remoteUser == user && $0.accountID == account && $0.remoteName?.isEmpty == false }
+        if let current, !KnownNames.withheld.contains(user.lowercased()) { return current.remoteName }
         return knownNames.name(for: user, account: account)
     }
 

@@ -475,7 +475,6 @@ private struct CopyCodeButton: View {
 private struct NewMessageView: View {
     @Environment(PhoneModel.self) private var model
     @FocusState private var toFocused: Bool
-    @State private var accountID: UUID?
     @State private var notFound = false
 
     var body: some View {
@@ -505,8 +504,7 @@ private struct NewMessageView: View {
                         .focusOnAppear($toFocused)
                 }
                 if model.messagingAccounts.count > 1 {
-                    Picker("From", selection: Binding(get: { accountID ?? model.messagingAccounts.first?.id },
-                                                      set: { accountID = $0 })) {
+                    Picker("From", selection: Binding(get: { accountID }, set: { model.newMessageAccountID = $0 })) {
                         ForEach(model.messagingAccounts) { Text($0.title).tag(Optional($0.id)) }
                     }
                     .labelsHidden()
@@ -542,7 +540,7 @@ private struct NewMessageView: View {
     /// Who it's for, once that's settled.
     private var recipient: some View {
         let number = PhoneNumber.pretty(model.newMessageRecipient)
-        let name = model.personName(for: model.newMessageRecipient, name: nil, account: accountID ?? model.messagingAccounts.first?.id)
+        let name = model.personName(for: model.newMessageRecipient, name: nil, account: accountID)
         return HStack(spacing: 6) {
             Text(name ?? number).lineLimit(1)
             if name != nil { Text(number).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1) }
@@ -557,6 +555,10 @@ private struct NewMessageView: View {
         .padding(.trailing, 5)
         .padding(.vertical, 2)
         .background(Capsule().fill(Color.accentColor.opacity(0.18)))
+    }
+
+    private var accountID: UUID? {
+        (model.messagingAccounts.first { $0.id == model.newMessageAccountID } ?? model.messagingAccounts.first)?.id
     }
 
     private var suggestions: ([Suggestion], [Suggestion]) {
@@ -583,7 +585,7 @@ private struct NewMessageView: View {
     /// `account` is the one they were last in touch with, if any.
     private func choose(_ number: String, account: UUID?) {
         model.drafts.choose(number)
-        if model.messagingAccounts.contains(where: { $0.id == account }) { accountID = account }
+        if model.messagingAccounts.contains(where: { $0.id == account }) { model.newMessageAccountID = account }
     }
 }
 

@@ -131,6 +131,11 @@ final class MessageTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(ChatMessage.self, from: saved).attachments)
     }
 
+    func testOffersToTextOnlyWhoCanGetIt() {
+        for user in ["+14155550123", "101", "bob"] { XCTAssertTrue(QuickReply.canReach(user, voicemail: ""), user) }
+        for user in ["", "anonymous", "Restricted", "*97", "5000"] { XCTAssertFalse(QuickReply.canReach(user, voicemail: "5000"), user) }
+    }
+
     func testRemembersNames() {
         let other = UUID()
         func call(_ peer: String, _ name: String?, ago: TimeInterval, on account: UUID) -> CallRecord {
