@@ -299,10 +299,10 @@ private struct ThreadView: View {
                 .onChange(of: model.foundMessage?.id) { _, found in
                     if let found { proxy.scrollTo(found, anchor: .center) }
                 }
-                .onChange(of: messages.last?.id) {
+                .onChange(of: model.newestMessage(in: key)) { _, newest in
                     // Don't pull them away from a message they looked up, unless they answer.
-                    guard model.foundMessage == nil || messages.last?.isOutgoing == true else { return }
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
+                    guard model.foundMessage == nil || messages.last(where: { $0.id == newest })?.isOutgoing == true else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(newest, anchor: newest == messages.last?.id ? .bottom : .center) }
                     model.markReadIfViewing(key)
                 }
             }

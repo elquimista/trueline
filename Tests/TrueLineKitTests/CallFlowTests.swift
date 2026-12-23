@@ -176,7 +176,7 @@ final class CallFlowTests: XCTestCase {
         let phone = try UDPSocket()
         defer { phone.close() }
         let address = try XCTUnwrap(SocketAddress(ip: "127.0.0.1", port: UInt16(server.port)))
-        func send(_ id: String, _ type: String, _ body: String) {
+        func send(_ id: String, _ type: String, _ body: String, date: String? = nil) {
             var message = SIPMessage(method: "MESSAGE", uri: "sip:bob@127.0.0.1")
             message.add("Via", "SIP/2.0/UDP 127.0.0.1:\(phone.localPort);branch=z9hG4bK\(id)")
             message.add("From", "<sip:maya@127.0.0.1>;tag=\(id)")
@@ -184,6 +184,7 @@ final class CallFlowTests: XCTestCase {
             message.add("Call-ID", id)
             message.add("CSeq", "1 MESSAGE")
             message.add("Content-Type", type)
+            if let date { message.add("Date", date) }
             message.body = Data(body.utf8)
             phone.send(message.serialized(), to: address)
         }
@@ -193,12 +194,21 @@ final class CallFlowTests: XCTestCase {
         waitUntil { answer("both") == 200 && self.bobLog.messages.count == 1 }
         XCTAssertEqual(bobLog.messages.first?.text, "Look at this")
         XCTAssertEqual(bobLog.messages.first?.attachments, [.picture])
+        XCTAssertEqual(try XCTUnwrap(bobLog.messages.first).date.timeIntervalSinceNow, 0, accuracy: 10)
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        send("late", "text/plain", "Running late", date: formatter.string(from: Date() - 5 * 3600))
+        waitUntil { self.bobLog.messages.count == 2 }
+        XCTAssertEqual(try XCTUnwrap(bobLog.messages.last).date.timeIntervalSinceNow, -5 * 3600, accuracy: 10, "when it was sent")
 
         send("strange", "application/pidf+xml", "<presence/>")
         waitUntil { answer("strange") == 415 }
         send("typing", "application/im-iscomposing+xml", "<isComposing/>")
         waitUntil { answer("typing") == 200 }
-        XCTAssertEqual(bobLog.messages.count, 1)
+        XCTAssertEqual(bobLog.messages.count, 2)
     }
 
     /// A third person, who signs out again after the test.

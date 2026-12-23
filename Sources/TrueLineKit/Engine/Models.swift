@@ -250,6 +250,7 @@ public struct IncomingMessage: Sendable {
     /// Empty if they only sent a picture or so.
     public let text: String
     public let attachments: [MessageBody.Attachment]
+    /// When it was sent if it comes late and says so, or else when it arrived.
     public let date: Date
 }
 

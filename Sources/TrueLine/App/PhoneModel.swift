@@ -698,6 +698,9 @@ final class PhoneModel {
         messages.filter { $0.conversationKey == key }.sorted { $0.date < $1.date }
     }
 
+    /// The one that came or was written last. A late text can be further up in the conversation.
+    func newestMessage(in key: String) -> UUID? { messages.last { $0.conversationKey == key }?.id }
+
     var unreadCount: Int { messages.filter { !$0.isOutgoing && !$0.isRead && !blockList.blocks($0.peer) }.count }
 
     /// Whether the message was accepted. How it goes from there shows in its status.

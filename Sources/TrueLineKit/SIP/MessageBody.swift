@@ -8,6 +8,8 @@ public struct MessageBody: Equatable, Sendable {
 
     public var text = ""
     public var attachments: [Attachment] = []
+    /// When they sent it, if it says so.
+    var sent: Date?
     /// False if there was something in it that we have no idea about.
     var isUnderstood = true
 
@@ -70,6 +72,9 @@ public struct MessageBody: Equatable, Sendable {
         }
         let part = Part(Data(body[blank.upperBound...]))
         self.init(contentType: part.type, encoding: part.encoding, body: part.body, depth: depth + 1)
+        for line in String(decoding: body[..<blank.lowerBound], as: UTF8.self).split(whereSeparator: \.isNewline) where line.lowercased().hasPrefix("datetime:") {
+            sent = SentTime.cpim(String(line.dropFirst("datetime:".count)))
+        }
     }
 
     private struct Part {

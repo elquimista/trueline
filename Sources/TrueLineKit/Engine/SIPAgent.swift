@@ -1846,7 +1846,8 @@ public final class SIPAgent: @unchecked Sendable {
         let message = IncomingMessage(id: UUID(), accountID: account.id,
                                       fromUser: identity?.uri.user ?? identity?.uri.host ?? "Unknown",
                                       fromName: identity?.displayName, fromURI: identity?.uri.description ?? "",
-                                      text: content.text, attachments: content.attachments, date: Date())
+                                      text: content.text, attachments: content.attachments,
+                                      date: SentTime.best(of: [content.sent, SentTime.header(request.header("Date"))], arrived: Date()))
         let events = self.events
         DispatchQueue.main.async { events(.message(message)) }
     }

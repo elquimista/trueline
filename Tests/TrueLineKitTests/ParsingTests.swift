@@ -142,6 +142,31 @@ final class ParsingTests: XCTestCase {
         XCTAssertTrue(read("message/cpim", "From: <sip:a@b>\r\n\r\nContent-Type: message/imdn+xml\r\n\r\n<imdn/>").isEmpty, "a receipt")
     }
 
+    func testReadsWhenATextWasSent() {
+        let sent = Date(timeIntervalSince1970: 1_289_690_940)
+        for value in ["Sat, 13 Nov 2010 23:29:00 GMT", " Sat, 13 Nov 2010 23:29:00 UTC", "Sat, 13 Nov 2010 15:29:00 -0800"] {
+            XCTAssertEqual(SentTime.header(value), sent, value)
+        }
+        for value in [nil, "", "yesterday", "2010-11-13"] { XCTAssertNil(SentTime.header(value)) }
+        for time in ["2010-11-13T15:29:00-08:00", "2010-11-13T23:29:00Z", "2010-11-13T23:29:00.000Z"] {
+            let body = read("message/cpim", "From: <sip:a@b>\r\nDateTime: \(time)\r\n\r\nContent-Type: text/plain\r\n\r\nDateTime: noon")
+            XCTAssertEqual(body.sent, sent, time)
+            XCTAssertEqual(body.text, "DateTime: noon")
+        }
+        XCTAssertNil(read("message/cpim", "From: <sip:a@b>\r\nDateTime: soon\r\n\r\nContent-Type: text/plain\r\n\r\nHi").sent)
+    }
+
+    func testUsesTheSentTimeOnlyForLateTexts() {
+        let now = Date(), hour: TimeInterval = 3600
+        XCTAssertEqual(SentTime.best(of: [now - hour], arrived: now), now - hour)
+        XCTAssertEqual(SentTime.best(of: [nil, now - hour], arrived: now), now - hour)
+        XCTAssertEqual(SentTime.best(of: [now + hour, now - hour], arrived: now), now - hour, "a wrong clock doesn't hide a right one")
+        for (time, why) in [(now - 60, "just now"), (now + hour, "in the future"), (Date(timeIntervalSince1970: 0), "a clock that was never set")] {
+            XCTAssertEqual(SentTime.best(of: [time], arrived: now), now, why)
+        }
+        XCTAssertEqual(SentTime.best(of: [nil, nil], arrived: now), now)
+    }
+
     private func read(_ type: String?, _ body: String) -> MessageBody { MessageBody(contentType: type, body: Data(body.utf8)) }
 
     func testMessagesWithPictures() {
