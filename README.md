@@ -4,7 +4,7 @@ A fast, native, lightweight SIP softphone for macOS: audio calls and text messag
 
 - **Calls:** make and receive calls; hold, resume, mute, DTMF keypad, transfer (right away, or after talking to the other person first), call waiting with swap, early media and ringback.
 - **Audio:** Opus (HD voice) and G.711 μ-law/A-law, Apple voice processing (echo cancellation, noise suppression, gain control), an adaptive jitter buffer with loss concealment, and DSCP-marked RTP.
-- **Messaging:** SIP `MESSAGE` texting in both directions, including CPIM, delivery status, retry, saved drafts, clickable links and phone numbers, one-click copy for sign-in codes, search through every text, and notification banners with inline reply. Texts written offline go out once you're back online.
+- **Messaging:** SIP `MESSAGE` texting in both directions, including CPIM, delivery status, retry, saved drafts, clickable links and phone numbers, one-click copy for sign-in codes, search through every text, and notification banners with inline reply. Texts written offline go out once you're back online. Pictures that come with a text are mentioned but not shown yet.
 - **Accounts:** several accounts at once, UDP/TCP/TLS, DNS SRV, digest auth (MD5 and SHA-256), NAT detection with contact rewrite, keep-alives, auto-reconnect on network change and wake, optional STUN, and passwords stored in the Keychain.
 - **Mac-native UX:**
   - a floating, non-activating call banner that never steals focus
@@ -119,7 +119,7 @@ The microphone is open only while a call needs it, or while you test it in Setti
 
 ## Status and roadmap
 
-The project has 77 tests, including end-to-end flows between two agents through a digest-authenticating proxy: registration, calls with two-way Opus RTP, hold/resume, DTMF, mute, cancel, decline, unknown number, two-way texting, texts written offline, and blind and attended transfer. Encrypted calls are tested the same way, with hold/resume, fallback to plain audio and refusal when encryption is required, and the encryption itself is checked against the RFC 3711 test vectors.
+The project has 81 tests, including end-to-end flows between two agents through a digest-authenticating proxy: registration, calls with two-way Opus RTP, hold/resume, DTMF, mute, cancel, decline, unknown number, two-way texting, texts written offline, and blind and attended transfer. Encrypted calls are tested the same way, with hold/resume, fallback to plain audio and refusal when encryption is required, and the encryption itself is checked against the RFC 3711 test vectors.
 
 Not done yet, in rough priority order:
 

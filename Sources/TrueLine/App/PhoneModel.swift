@@ -786,7 +786,7 @@ final class PhoneModel {
         let message = ChatMessage(id: incoming.id, accountID: incoming.accountID, peer: incoming.fromUser,
                                   peerName: contacts.name(for: incoming.fromUser) ?? incoming.fromName,
                                   text: incoming.text, date: incoming.date, isOutgoing: false, status: .received,
-                                  isRead: visible)
+                                  isRead: visible, attachments: incoming.attachments.isEmpty ? nil : incoming.attachments)
         messages.append(message)
         Storage.save(messages, to: "messages.json")
         if !visible {

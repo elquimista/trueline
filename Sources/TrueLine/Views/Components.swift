@@ -304,10 +304,10 @@ extension View {
 // MARK: - Focus
 
 extension View {
-    /// Puts the cursor in this field when it appears. The field it replaces can take the focus with it
+    /// Puts the cursor in this field when it appears, or once it's wanted there. The field it replaces can take the focus with it
     /// as it goes, so this makes sure for a moment that it stays.
     func focusOnAppear(_ focused: FocusState<Bool>.Binding, when wanted: Bool = true, then: @escaping @MainActor () -> Void = {}) -> some View {
-        task {
+        task(id: wanted) {
             guard wanted else { return }
             for _ in 0..<5 {
                 if !focused.wrappedValue {

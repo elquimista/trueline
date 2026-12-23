@@ -861,7 +861,7 @@ public final class SIPAgent: @unchecked Sendable {
             respond(tx, code: 200) { [allowHeader, supportedHeader, contactHeader] r in
                 r.add("Allow", allowHeader)
                 r.add("Supported", supportedHeader)
-                r.add("Accept", "application/sdp, text/plain, message/cpim")
+                r.add("Accept", "application/sdp, text/plain, message/cpim, multipart/mixed")
                 r.add("Contact", contactHeader)
             }
         case "SUBSCRIBE":
@@ -1834,33 +1834,21 @@ public final class SIPAgent: @unchecked Sendable {
     }
 
     private func handleMessage(_ request: SIPMessage, _ tx: ServerTransaction) {
-        respond(tx, code: 200)
-        let type = request.contentType ?? "text/plain"
-        let text: String?
-        if type.hasPrefix("message/cpim") {
-            text = Self.cpimText(request.bodyText)
-        } else if type.contains("iscomposing") || type.contains("imdn") {
-            text = nil
-        } else if type.hasPrefix("text/") || type.isEmpty {
-            text = request.bodyText
-        } else {
-            text = nil
+        let content = MessageBody(contentType: request.header("Content-Type"), encoding: request.header("Content-Transfer-Encoding"), body: request.body)
+        guard content.isUnderstood || !content.isEmpty else {
+            // Otherwise they'd think it was delivered.
+            respond(tx, code: 415) { $0.add("Accept", "text/plain, message/cpim, multipart/mixed") }
+            return
         }
-        guard let text, !text.trimmed.isEmpty else { return }
+        respond(tx, code: 200)
+        guard !content.isEmpty else { return }
         let identity = callerIdentity(request) ?? request.from?.withoutParams
         let message = IncomingMessage(id: UUID(), accountID: account.id,
                                       fromUser: identity?.uri.user ?? identity?.uri.host ?? "Unknown",
                                       fromName: identity?.displayName, fromURI: identity?.uri.description ?? "",
-                                      text: text, date: Date())
+                                      text: content.text, attachments: content.attachments, date: Date())
         let events = self.events
         DispatchQueue.main.async { events(.message(message)) }
-    }
-
-    static func cpimText(_ body: String) -> String {
-        let normalized = body.replacingOccurrences(of: "\r\n", with: "\n")
-        let sections = normalized.components(separatedBy: "\n\n")
-        guard sections.count >= 3 else { return sections.last ?? body }
-        return sections.dropFirst(2).joined(separator: "\n\n")
     }
 
     // MARK: - Events

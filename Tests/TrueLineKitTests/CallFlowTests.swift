@@ -171,6 +171,36 @@ final class CallFlowTests: XCTestCase {
         }
     }
 
+    func testTextWithPicture() throws {
+        server.challengeMessages = false
+        let phone = try UDPSocket()
+        defer { phone.close() }
+        let address = try XCTUnwrap(SocketAddress(ip: "127.0.0.1", port: UInt16(server.port)))
+        func send(_ id: String, _ type: String, _ body: String) {
+            var message = SIPMessage(method: "MESSAGE", uri: "sip:bob@127.0.0.1")
+            message.add("Via", "SIP/2.0/UDP 127.0.0.1:\(phone.localPort);branch=z9hG4bK\(id)")
+            message.add("From", "<sip:maya@127.0.0.1>;tag=\(id)")
+            message.add("To", "<sip:bob@127.0.0.1>")
+            message.add("Call-ID", id)
+            message.add("CSeq", "1 MESSAGE")
+            message.add("Content-Type", type)
+            message.body = Data(body.utf8)
+            phone.send(message.serialized(), to: address)
+        }
+        func answer(_ id: String) -> Int? { server.messages.last { !$0.isRequest && $0.callID == id }?.statusCode }
+
+        send("both", "multipart/mixed;boundary=B", "--B\r\nContent-Type: text/plain\r\n\r\nLook at this\r\n--B\r\nContent-Type: image/jpeg\r\n\r\nxxxx\r\n--B--")
+        waitUntil { answer("both") == 200 && self.bobLog.messages.count == 1 }
+        XCTAssertEqual(bobLog.messages.first?.text, "Look at this")
+        XCTAssertEqual(bobLog.messages.first?.attachments, [.picture])
+
+        send("strange", "application/pidf+xml", "<presence/>")
+        waitUntil { answer("strange") == 415 }
+        send("typing", "application/im-iscomposing+xml", "<isComposing/>")
+        waitUntil { answer("typing") == 200 }
+        XCTAssertEqual(bobLog.messages.count, 1)
+    }
+
     /// A third person, who signs out again after the test.
     private func addCarol(encryption: MediaEncryption? = nil) -> (SIPAgent, Recorder) {
         let log = Recorder()

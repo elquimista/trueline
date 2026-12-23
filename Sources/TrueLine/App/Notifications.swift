@@ -63,7 +63,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         guard available else { return }
         let content = UNMutableNotificationContent()
         content.title = title
-        content.body = message.text
+        content.body = message.summary
         content.sound = UserDefaults.standard.bool(forKey: Preferences.messageSounds) ? .default : nil
         content.categoryIdentifier = Self.messageCategory
         content.threadIdentifier = message.conversationKey

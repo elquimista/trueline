@@ -247,7 +247,9 @@ public struct IncomingMessage: Sendable {
     public let fromUser: String
     public let fromName: String?
     public let fromURI: String
+    /// Empty if they only sent a picture or so.
     public let text: String
+    public let attachments: [MessageBody.Attachment]
     public let date: Date
 }
 

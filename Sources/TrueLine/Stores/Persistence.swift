@@ -182,6 +182,22 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var isOutgoing: Bool
     var status: Status
     var isRead: Bool
+    /// What came with it, which can't be shown yet. Nil for messages from before this was kept.
+    var attachments: [MessageBody.Attachment]?
+
+    /// "Picture", "2 pictures" or "Picture and file".
+    var attachmentNote: String? {
+        guard let attachments, let first = attachments.first else { return nil }
+        guard attachments.count > 1 else { return first.rawValue.capitalized }
+        if attachments.allSatisfy({ $0 == first }) { return first == .audio ? "\(attachments.count) audio files" : "\(attachments.count) \(first.rawValue)s" }
+        var kinds: [String] = []
+        for kind in attachments.map(\.rawValue) where !kinds.contains(kind) { kinds.append(kind) }
+        let list = kinds.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+        return list.prefix(1).uppercased() + list.dropFirst()
+    }
+
+    /// For lists and notifications: "Picture: Look at this".
+    var summary: String { [attachmentNote, text.isEmpty ? nil : text].compactMap { $0 }.joined(separator: ": ") }
 
     var conversationKey: String { Conversation.key(accountID: accountID, peer: peer) }
 }

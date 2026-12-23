@@ -113,6 +113,24 @@ final class MessageTests: XCTestCase {
         XCTAssertEqual(real.map(\.name), ["mailroom", "Maya Ortiz"])
     }
 
+    func testSaysWhatCameWithAText() throws {
+        func summary(_ text: String, _ attachments: [MessageBody.Attachment]?) -> String {
+            var sent = message("+14155550123", ago: 0)
+            sent.text = text
+            sent.attachments = attachments
+            return sent.summary
+        }
+        XCTAssertEqual(summary("Look at this", nil), "Look at this")
+        XCTAssertEqual(summary("Look at this", [.picture]), "Picture: Look at this")
+        XCTAssertEqual(summary("", [.picture, .picture]), "2 pictures")
+        XCTAssertEqual(summary("", [.video, .picture, .picture]), "Video and picture")
+
+        // Messages saved by earlier versions don't say.
+        let saved = try JSONEncoder().encode(message("+14155550123", ago: 0))
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("attachments"))
+        XCTAssertNil(try JSONDecoder().decode(ChatMessage.self, from: saved).attachments)
+    }
+
     func testRemembersNames() {
         let other = UUID()
         func call(_ peer: String, _ name: String?, ago: TimeInterval, on account: UUID) -> CallRecord {
@@ -234,6 +252,12 @@ final class MessageTests: XCTestCase {
 
         drafts.startNewMessage(to: "ben", key: key)
         XCTAssertEqual(drafts.recipient, "ben")
+        XCTAssertTrue(drafts.isRecipientChosen)
+        XCTAssertTrue(try JSONDecoder().decode(Drafts.self, from: JSONEncoder().encode(drafts)).isRecipientChosen)
+        drafts.recipient = "be"
+        XCTAssertFalse(drafts.isRecipientChosen, "typing starts the choice over")
+        XCTAssertEqual(try JSONDecoder().decode(Drafts.self, from: Data(#"{"texts":{},"recipient":"ben"}"#.utf8)).recipient, "ben", "from an earlier version")
+        drafts.choose("ben")
         XCTAssertEqual(drafts[Drafts.newMessage], "")
 
         drafts.startNewMessage(to: "ann", key: key)

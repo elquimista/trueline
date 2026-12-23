@@ -137,7 +137,41 @@ final class ParsingTests: XCTestCase {
 
     func testCPIM() {
         let body = "From: <sip:a@b>\r\nTo: <sip:c@d>\r\n\r\nContent-Type: text/plain\r\n\r\nHello there"
-        XCTAssertEqual(SIPAgent.cpimText(body), "Hello there")
+        XCTAssertEqual(read("message/cpim", body), MessageBody(text: "Hello there"))
+        XCTAssertEqual(read("message/cpim", "From: <sip:a@b>\n\nHello\n\nthere"), MessageBody(text: "Hello\n\nthere"), "without headers of its own")
+        XCTAssertTrue(read("message/cpim", "From: <sip:a@b>\r\n\r\nContent-Type: message/imdn+xml\r\n\r\n<imdn/>").isEmpty, "a receipt")
+    }
+
+    private func read(_ type: String?, _ body: String) -> MessageBody { MessageBody(contentType: type, body: Data(body.utf8)) }
+
+    func testMessagesWithPictures() {
+        XCTAssertEqual(read("text/plain;charset=UTF-8", "Hi 👋"), MessageBody(text: "Hi 👋"))
+        XCTAssertEqual(read(nil, "Hi"), MessageBody(text: "Hi"))
+        XCTAssertEqual(read("image/jpeg", "\u{FF}"), MessageBody(attachments: [.picture]))
+
+        // What a phone sends: a layout, the words and the pictures. The words can be encoded, and the marker's case matters.
+        var body = Data("This is for old mail apps.\r\n--Ab1\r\nContent-Type: application/smil\r\n\r\n<smil/>\r\n--Ab1\r\ncontent-type: text/plain;\r\n charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n\(Data("Look at this 👀".utf8).base64EncodedString())\r\n--Ab1\r\nContent-Type: image/jpeg\r\n\r\n".utf8)
+        body += Data([0xFF, 0xD8, 0x0A, 0x0A, 0x2D, 0x2D, 0x00]) + Data("\r\n--Ab1\r\nContent-Type: video/mp4\r\n\r\nx\r\n--Ab1--\r\n".utf8)
+        let mixed = MessageBody(contentType: "multipart/mixed; boundary=\"Ab1\"", body: body)
+        XCTAssertEqual(mixed, MessageBody(text: "Look at this 👀", attachments: [.picture, .video]))
+        XCTAssertEqual(read("multipart/related;boundary=b;x=y", "--b\n\nHi=\n--b\nContent-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\ncaf=C3=A9 =\nole").text, "Hi=\ncafé ole",
+                       "no headers, and cut off")
+        XCTAssertEqual(read("multipart/alternative;boundary=b", "--b\r\nContent-Type: text/html\r\n\r\n<b>Hi</b>\r\n--b\r\nContent-Type: text/plain\r\n\r\nHi\r\n--b--").text, "Hi")
+
+        let shared = "<file><file-info type=\"thumbnail\"><content-type>image/png</content-type></file-info><file-info type=\"file\"><content-type>video/mp4</content-type></file-info></file>"
+        XCTAssertEqual(read("application/vnd.gsma.rcs-ft-http+xml", shared), MessageBody(attachments: [.video]))
+        XCTAssertEqual(read("application/pdf", "x"), MessageBody(attachments: [.file]))
+    }
+
+    /// The sender is told about what we can't read, but not about what isn't for reading.
+    func testMessagesNobodyCanRead() {
+        XCTAssertEqual(read("application/im-iscomposing+xml", "<isComposing/>"), MessageBody())
+        for type in ["application/pidf+xml", "message/external-body", "multipart/mixed", "multipart/mixed;boundary=b", "nonsense"] {
+            XCTAssertEqual(read(type, "x"), MessageBody(isUnderstood: false), type)
+        }
+        var nested = "x"
+        for level in 0..<2000 { nested = "--b\(level)\nContent-Type: multipart/mixed;boundary=b\(level - 1)\n\n" + nested }
+        XCTAssertFalse(read("multipart/mixed;boundary=b1999", nested).isUnderstood, "never ends")
     }
 }
 

@@ -5,8 +5,19 @@ struct Drafts: Codable, Equatable {
     static let newMessage = "new"
 
     private var texts: [String: String] = [:]
-    /// Who the new message is for.
-    var recipient = ""
+    /// Who the new message is for: a number once they're chosen, and until then whatever has been typed.
+    var recipient = "" {
+        didSet { chosen = nil }
+    }
+    /// Optional, as drafts from earlier versions don't have it.
+    private var chosen: Bool?
+    var isRecipientChosen: Bool { chosen == true }
+
+    /// Settles on a number, so that a name can't come to mean someone else.
+    mutating func choose(_ number: String) {
+        recipient = number
+        chosen = true
+    }
 
     subscript(key: String) -> String {
         get { texts[key] ?? "" }
@@ -25,7 +36,7 @@ struct Drafts: Codable, Equatable {
             if !self[Self.newMessage].isEmpty { self[key(recipient)] = self[Self.newMessage] }
             self[Self.newMessage] = ""
         }
-        recipient = peer
+        choose(peer)
         if self[Self.newMessage].isEmpty {
             self[Self.newMessage] = self[key(peer)]
             self[key(peer)] = ""

@@ -224,7 +224,7 @@ private struct ConversationRow: View {
     private var lastMessage: String {
         let message = conversation.lastMessage
         if case .failed = message.status { return "⚠︎ Not delivered: \(message.text)" }
-        return message.isOutgoing ? "You: \(message.text)" : message.text
+        return message.isOutgoing ? "You: \(message.text)" : message.summary
     }
 }
 
@@ -349,9 +349,7 @@ private struct Bubble: View {
                     .buttonStyle(.plain)
                     .help("Not delivered. Click to try again.")
                 }
-                Text(text)
-                    .font(.system(size: 13.5))
-                    .textSelection(.enabled)
+                content
                     .foregroundStyle(message.isOutgoing ? .white : .primary)
                     .tint(message.isOutgoing ? .white : .accentColor)
                     .environment(\.openURL, OpenURLAction(handler: open))
@@ -364,7 +362,7 @@ private struct Bubble: View {
                     .opacity(message.status == .sending ? 0.7 : 1)
                     .help(message.date.formatted(date: .abbreviated, time: .shortened))
                     .contextMenu {
-                        Button("Copy") { copy(message.text) }
+                        if !message.text.isEmpty { Button("Copy") { copy(message.text) } }
                         if let code { Button("Copy \(code)") { copy(code) } }
                         if isWaiting { Button("Don't Send") { model.takeBack(message) } }
                         Divider()
@@ -381,6 +379,30 @@ private struct Bubble: View {
                     .font(.system(size: 10.5))
                     .padding(.horizontal, 6)
             }
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !message.text.isEmpty {
+                Text(text)
+                    .font(.system(size: 13.5))
+                    .textSelection(.enabled)
+            }
+            if let note = message.attachmentNote {
+                Label("\(note) (can't be shown yet)", systemImage: attachmentSymbol)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var attachmentSymbol: String {
+        switch message.attachments?.first {
+        case .picture: "photo"
+        case .video: "video"
+        case .audio: "waveform"
+        case .file, nil: "doc"
         }
     }
 
@@ -454,16 +476,34 @@ private struct NewMessageView: View {
     @Environment(PhoneModel.self) private var model
     @FocusState private var toFocused: Bool
     @State private var accountID: UUID?
-    @State private var chosen: String?
+    @State private var notFound = false
 
     var body: some View {
-        @Bindable var model = model
+        let isChosen = model.drafts.isRecipientChosen
+        let typed = model.newMessageRecipient
+        let found = isChosen ? ([], []) : suggestions
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("To:").foregroundStyle(.secondary)
-                TextField("Name or number", text: $model.newMessageRecipient)
-                    .textFieldStyle(.plain)
-                    .focused($toFocused)
+                if isChosen {
+                    recipient
+                    Spacer(minLength: 0)
+                } else {
+                    // As it goes away, the field must not put back what was typed.
+                    TextField("Name or number", text: Binding(get: { model.newMessageRecipient }, set: {
+                        if !model.drafts.isRecipientChosen, $0 != model.newMessageRecipient { model.newMessageRecipient = $0 }
+                    }))
+                        .textFieldStyle(.plain)
+                        .focused($toFocused)
+                        .onSubmit { chooseTyped() }
+                        .onKeyPress(.tab, phases: .down) { press in
+                            // Tab would go to the suggestions first, where there's nothing to type in.
+                            guard press.modifiers.isEmpty, !typed.isEmpty else { return .ignored }
+                            chooseTyped()
+                            return .handled
+                        }
+                        .focusOnAppear($toFocused)
+                }
                 if model.messagingAccounts.count > 1 {
                     Picker("From", selection: Binding(get: { accountID ?? model.messagingAccounts.first?.id },
                                                       set: { accountID = $0 })) {
@@ -474,46 +514,94 @@ private struct NewMessageView: View {
                 }
             }
             .font(.system(size: 13))
+            .frame(minHeight: 20)
             .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.vertical, 10)
             Divider()
 
-            if chosen != model.newMessageRecipient {
-                RecipientSuggestions(query: model.newMessageRecipient) { recipient, account in
-                    chosen = recipient
-                    model.newMessageRecipient = recipient
-                    if model.messagingAccounts.contains(where: { $0.id == account }) { accountID = account }
-                }
-            } else {
-                Spacer()
+            if notFound {
+                Text(Suggestion.notFound(typed))
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.callRed)
+                    .padding(.top, 14)
+            }
+            RecipientSuggestions(recent: found.0, contacts: found.1, highlighted: Suggestion.toCall(typed, from: found.0 + found.1)?.id) {
+                choose($0.number, account: $0.accountID)
             }
             Divider()
-            Composer(placeholder: "Message", draft: Drafts.newMessage, takesFocus: !model.newMessageRecipient.isEmpty) { text in
-                guard model.sendMessage(text, to: model.newMessageRecipient, accountID: accountID) else { return }
+            // Going on to the message settles who it's for, so that they can see it before they send it.
+            Composer(placeholder: "Message", draft: Drafts.newMessage, takesFocus: isChosen, onFocus: { chooseTyped() }) { text in
+                guard chooseTyped(), model.sendMessage(text, to: model.newMessageRecipient, accountID: accountID) else { return }
                 model.composingNewMessage = false
                 model.drafts.clearNewMessage()
             }
         }
-        .focusOnAppear($toFocused, when: model.newMessageRecipient.isEmpty)
+        .onChange(of: typed) { notFound = false }
+    }
+
+    /// Who it's for, once that's settled.
+    private var recipient: some View {
+        let number = PhoneNumber.pretty(model.newMessageRecipient)
+        let name = model.personName(for: model.newMessageRecipient, name: nil, account: accountID ?? model.messagingAccounts.first?.id)
+        return HStack(spacing: 6) {
+            Text(name ?? number).lineLimit(1)
+            if name != nil { Text(number).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1) }
+            Button { model.newMessageRecipient = "" } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Choose someone else")
+            .accessibilityLabel("Choose someone else")
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 5)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(Color.accentColor.opacity(0.18)))
+    }
+
+    private var suggestions: ([Suggestion], [Suggestion]) {
+        let typed = model.newMessageRecipient
+        // A contact's whole number needs no more contacts.
+        return model.suggestions(for: typed, recent: 4, contacts: model.contacts.contact(for: typed) == nil ? 6 : 0)
+    }
+
+    /// Settles on who was typed, if anyone. False if there's nobody to write to.
+    @discardableResult
+    private func chooseTyped() -> Bool {
+        guard !model.drafts.isRecipientChosen else { return true }
+        let typed = model.newMessageRecipient
+        guard !typed.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        let found = suggestions, people = found.0 + found.1
+        guard let number = Suggestion.number(for: typed, from: people) else {
+            notFound = true
+            return false
+        }
+        choose(number, account: Suggestion.toCall(typed, from: people)?.accountID)
+        return true
+    }
+
+    /// `account` is the one they were last in touch with, if any.
+    private func choose(_ number: String, account: UUID?) {
+        model.drafts.choose(number)
+        if model.messagingAccounts.contains(where: { $0.id == account }) { accountID = account }
     }
 }
 
 /// People to write to: those you were in touch with lately, then your other contacts.
 private struct RecipientSuggestions: View {
-    @Environment(PhoneModel.self) private var model
-    var query: String
-    /// Also gives the account they were last in touch with, if any.
-    var choose: (String, UUID?) -> Void
+    var recent: [Suggestion]
+    var contacts: [Suggestion]
+    /// The one Return chooses.
+    var highlighted: Suggestion.ID?
+    var choose: (Suggestion) -> Void
 
     var body: some View {
-        // A contact's whole number needs no more contacts.
-        let found = model.suggestions(for: query, recent: 4, contacts: model.contacts.contact(for: query) == nil ? 6 : 0)
-        if found.recent.isEmpty && found.contacts.isEmpty {
+        if recent.isEmpty && contacts.isEmpty {
             Spacer()
         } else {
             List {
-                if !found.recent.isEmpty { Section("Recent") { ForEach(found.recent, content: row) } }
-                if !found.contacts.isEmpty { Section("Contacts") { ForEach(found.contacts, content: row) } }
+                if !recent.isEmpty { Section("Recent") { ForEach(recent, content: row) } }
+                if !contacts.isEmpty { Section("Contacts") { ForEach(contacts, content: row) } }
             }
             .listStyle(.inset(alternatesRowBackgrounds: false))
         }
@@ -521,7 +609,7 @@ private struct RecipientSuggestions: View {
 
     private func row(_ person: Suggestion) -> some View {
         Button {
-            choose(person.number, person.accountID)
+            choose(person)
         } label: {
             HStack(spacing: 10) {
                 Avatar(name: person.avatarName, imageData: person.image, size: 28)
@@ -536,6 +624,9 @@ private struct RecipientSuggestions: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowBackground(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(person.id == highlighted ? 0.09 : 0)).padding(.horizontal, 10))
+        .listRowSeparator(person.id == highlighted ? .hidden : .automatic, edges: .bottom)
+        .accessibilityAddTraits(person.id == highlighted ? .isSelected : [])
     }
 }
 
@@ -548,6 +639,7 @@ struct Composer: View {
     var draft: String
     /// Put the cursor here when it appears.
     var takesFocus = true
+    var onFocus: () -> Void = {}
     var onSend: (String) -> Void
     @FocusState private var focused: Bool
 
@@ -577,6 +669,7 @@ struct Composer: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .focusOnAppear($focused, when: takesFocus, then: continueDraft)
+        .onChange(of: focused) { if focused { onFocus() } }
     }
 
     /// Focusing a text field selects everything in it, so the next key would replace the draft.
