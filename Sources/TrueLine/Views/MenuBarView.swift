@@ -68,7 +68,7 @@ struct MenuBarView: View {
                 }
             }
 
-            let recents = Array(CallGroup.groups(Array(model.history.prefix(50))).prefix(5))
+            let recents = Array(CallGroup.groups(Array(model.history.lazy.filter { !$0.isFromBlockedCaller }.prefix(50))).prefix(5))
             if !recents.isEmpty && people.isEmpty {
                 Divider()
                 Text("Recents").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)

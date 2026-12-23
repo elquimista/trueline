@@ -165,7 +165,13 @@ struct CallRecord: Codable, Identifiable, Hashable {
         return max(0, endedAt.timeIntervalSince(connectedAt))
     }
 
-    var isMissed: Bool { direction == .incoming && (outcome == .missed || outcome == .blocked) }
+    /// Why a call was turned away without ringing.
+    static let doNotDisturb = "Do Not Disturb", blockedCaller = "Blocked"
+
+    var isFromBlockedCaller: Bool { outcome == .blocked && detail == Self.blockedCaller }
+
+    /// Missing a blocked caller is the point, so those don't count.
+    var isMissed: Bool { direction == .incoming && (outcome == .missed || outcome == .blocked) && !isFromBlockedCaller }
 }
 
 struct ChatMessage: Codable, Identifiable, Hashable {

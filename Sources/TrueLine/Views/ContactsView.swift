@@ -56,6 +56,14 @@ struct ContactsView: View {
                                     }
                                 }
                             }
+                            Divider()
+                            if contact.numbers.allSatisfy({ model.isBlocked($0.value) }) {
+                                Button("Unblock Contact") {
+                                    model.changeBlockList { list in contact.numbers.forEach { list.unblock($0.value) } }
+                                }
+                            } else {
+                                Button("Block Contact…") { model.askToBlock(contact.numbers.map(\.value), name: contact.name) }
+                            }
                         }
                     }
                     .frame(minWidth: 220, idealWidth: 250, maxWidth: 300)
@@ -113,7 +121,7 @@ private struct ContactCard: View {
                     ForEach(contact.numbers) { number in
                         HStack {
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(number.label).font(.system(size: 11)).foregroundStyle(.secondary)
+                                Text(model.isBlocked(number.value) ? "\(number.label) · Blocked" : number.label).font(.system(size: 11)).foregroundStyle(.secondary)
                                 Text(number.value).font(.system(size: 14)).textSelection(.enabled)
                             }
                             Spacer()

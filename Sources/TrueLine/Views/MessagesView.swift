@@ -98,7 +98,7 @@ private struct ConversationList: View {
         }
         .listStyle(.inset(alternatesRowBackgrounds: false))
         .overlay {
-            if model.messages.isEmpty {
+            if model.conversations.isEmpty {
                 Text("No messages yet")
                     .foregroundStyle(.secondary)
                     .font(.system(size: 12))
@@ -167,6 +167,9 @@ private struct ConversationList: View {
         }
         Button("Call") { model.call(conversation.peer, from: conversation.accountID) }
         Divider()
+        if BlockList.canBlock(conversation.peer) {
+            Button("Block Person…") { model.askToBlock([conversation.peer], name: model.displayName(for: conversation)) }
+        }
         Button("Delete Conversation…", role: .destructive) { deleting = conversation }
     }
 }

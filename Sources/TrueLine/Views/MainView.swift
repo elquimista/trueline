@@ -29,7 +29,11 @@ struct MainView: View {
             model.openMainWindowAction = { openWindow(id: "main") }
         }
         .alert(item: $model.alert) { alert in
-            Alert(title: Text(alert.title), message: Text(alert.message))
+            guard let action = alert.action else { return Alert(title: Text(alert.title), message: Text(alert.message)) }
+            let title = Text(action.title)
+            return Alert(title: Text(alert.title), message: Text(alert.message),
+                         primaryButton: action.isDestructive ? .destructive(title, action: action.perform) : .default(title, action: action.perform),
+                         secondaryButton: .cancel())
         }
     }
 

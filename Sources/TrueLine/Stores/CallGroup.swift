@@ -19,6 +19,7 @@ struct CallGroup: Identifiable {
         var groups: [CallGroup] = []
         for record in records {
             if let last = groups.last?.latest, last.direction == record.direction, last.outcome == record.outcome, record.outcome != .answered,
+               last.isFromBlockedCaller == record.isFromBlockedCaller,
                last.accountID == record.accountID, Calendar.current.isDate(last.startedAt, inSameDayAs: record.startedAt),
                PhoneNumber.matchKey(last.remoteUser) == PhoneNumber.matchKey(record.remoteUser) {
                 groups[groups.count - 1].calls.append(record)

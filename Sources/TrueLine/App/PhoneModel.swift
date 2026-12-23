@@ -89,6 +89,7 @@ final class PhoneModel {
         didSet { cachedNames = nil }
     }
     @ObservationIgnored private var cachedNames: KnownNames?
+    private(set) var blockList = BlockList()
     /// Messages written while offline, which go out once that changes.
     private(set) var waitingMessages = Set<UUID>()
     private(set) var quality: [UUID: CallQuality] = [:]
@@ -115,7 +116,8 @@ final class PhoneModel {
     private var agents: [UUID: SIPAgent] = [:]
     private var pendingMessages: [UUID: UUID] = [:]
     private var recordedCalls = Set<UUID>()
-    private var blockedCalls = Set<UUID>()
+    /// Turned away without ringing.
+    private var silencedCalls = Set<UUID>()
     private var statsTimer: Timer?
     private var started = false
     var openMainWindowAction: (() -> Void)?
@@ -124,6 +126,14 @@ final class PhoneModel {
         let id = UUID()
         var title: String
         var message: String
+        /// Something to do about it, offered next to Cancel.
+        var action: Action?
+
+        struct Action {
+            var title: String
+            var isDestructive = false
+            var perform: @MainActor () -> Void
+        }
     }
 
     // MARK: - Lifecycle
@@ -140,6 +150,7 @@ final class PhoneModel {
         for i in messages.indices where messages[i].status == .sending {
             messages[i].status = .failed("Not sent")
         }
+        blockList = Storage.load(BlockList.self, from: "blocked.json") ?? BlockList()
         drafts = Storage.load(Drafts.self, from: "drafts.json") ?? Drafts()
         defaultAccountID = UserDefaults.standard.string(forKey: Preferences.defaultAccount).flatMap(UUID.init(uuidString:))
         if defaultAccountID == nil || !accounts.contains(where: { $0.id == defaultAccountID }) {
@@ -308,8 +319,8 @@ final class PhoneModel {
     }
 
     private func incoming(_ info: CallInfo) {
-        if doNotDisturb {
-            blockedCalls.insert(info.id)
+        if doNotDisturb || blockList.blocks(info.remoteUser) {
+            silencedCalls.insert(info.id)
             agents[info.accountID]?.decline(info.id)
             return
         }
@@ -321,7 +332,7 @@ final class PhoneModel {
     }
 
     private func updated(_ info: CallInfo) {
-        if blockedCalls.contains(info.id) {
+        if silencedCalls.contains(info.id) {
             if info.phase.isEnded { record(info) }
             return
         }
@@ -392,9 +403,12 @@ final class PhoneModel {
         recordedCalls.insert(info.id)
         let outcome: CallRecord.Outcome
         var detail: String?
-        if blockedCalls.contains(info.id) {
+        if info.direction == .incoming, info.connectedAt == nil, blockList.blocks(info.remoteUser) {
             outcome = .blocked
-            detail = "Do Not Disturb"
+            detail = CallRecord.blockedCaller
+        } else if silencedCalls.contains(info.id) {
+            outcome = .blocked
+            detail = CallRecord.doNotDisturb
         } else if info.connectedAt != nil {
             outcome = .answered
         } else {
@@ -414,10 +428,11 @@ final class PhoneModel {
                 detail = reason.displayText
             }
         }
-        let record = CallRecord(id: info.id, accountID: info.accountID, direction: info.direction, remoteUser: info.remoteUser,
+        var record = CallRecord(id: info.id, accountID: info.accountID, direction: info.direction, remoteUser: info.remoteUser,
                                 remoteName: info.remoteName, remoteURI: info.remoteURI, startedAt: info.startedAt,
                                 connectedAt: info.connectedAt, endedAt: info.endedAt ?? Date(), outcome: outcome,
-                                detail: detail, seen: !(info.direction == .incoming && (outcome == .missed || outcome == .blocked)))
+                                detail: detail)
+        record.seen = !record.isMissed
         history.insert(record, at: 0)
         if history.count > 3000 { history.removeLast(history.count - 3000) }
         Storage.save(history, to: "history.json")
@@ -468,7 +483,7 @@ final class PhoneModel {
     }
 
     func canText(_ call: CallInfo) -> Bool {
-        guard let account = messagingAccounts.first(where: { $0.id == call.accountID }) else { return false }
+        guard let account = messagingAccounts.first(where: { $0.id == call.accountID }), !isBlocked(call.remoteUser) else { return false }
         return QuickReply.canReach(call.remoteUser, voicemail: account.voicemailNumber)
     }
 
@@ -606,6 +621,43 @@ final class PhoneModel {
         refreshBadges()
     }
 
+    // MARK: - Blocking
+
+    func isBlocked(_ user: String) -> Bool { blockList.contains(user) }
+
+    /// A blocked number is blocked on every account, so any of them may know the name.
+    func blockedName(_ user: String) -> String? {
+        accounts.lazy.compactMap { self.personName(for: user, name: nil, account: $0.id) }.first
+    }
+
+    func askToBlock(_ numbers: [String], name: String) {
+        alert = AppAlert(title: "Block \(name)?",
+                         message: "Their calls won't ring and their texts will be hidden. You can unblock them in Settings › General.",
+                         action: .init(title: "Block", isDestructive: true) {
+                             self.changeBlockList { list in numbers.forEach { list.block($0) } }
+                         })
+    }
+
+    private func offerToUnblock(_ user: String, then: @escaping @MainActor () -> Void = {}) {
+        alert = AppAlert(title: "\(blockedName(user) ?? PhoneNumber.pretty(user)) is blocked",
+                         message: "To text them, unblock them first. Otherwise you wouldn't see their answer.",
+                         action: .init(title: "Unblock") {
+                             self.changeBlockList { $0.unblock(user) }
+                             then()
+                         })
+    }
+
+    func changeBlockList(_ change: (inout BlockList) -> Void) {
+        change(&blockList)
+        Storage.save(blockList, to: "blocked.json")
+        for call in incomingCalls where blockList.blocks(call.remoteUser) { decline(call.id) }
+        if let key = selectedConversation, !conversations.contains(where: { $0.id == key }) { selectedConversation = nil }
+        for key in Set(messages.filter({ !$0.isRead && blockList.blocks($0.peer) }).map(\.conversationKey)) {
+            NotificationManager.shared.clearMessages(conversation: key)
+        }
+        refreshBadges()
+    }
+
     // MARK: - Messages
 
     var messagingAccounts: [AccountConfiguration] { accounts.filter { $0.isEnabled && $0.messagingEnabled } }
@@ -628,11 +680,11 @@ final class PhoneModel {
                                         hasReceived: !message.isOutgoing)
             }
         }
-        return map.values.sorted { $0.lastMessage.date > $1.lastMessage.date }
+        return map.values.filter { !blockList.blocks($0.peer) }.sorted { $0.lastMessage.date > $1.lastMessage.date }
     }
 
     func searchMessages(_ query: String) -> MessageSearch {
-        MessageSearch(query, conversations: conversations, messages: messages) { displayName(for: $0) }
+        MessageSearch(query, conversations: conversations, messages: messages.filter { !blockList.blocks($0.peer) }) { displayName(for: $0) }
     }
 
     /// Opens the conversation at this message.
@@ -646,7 +698,7 @@ final class PhoneModel {
         messages.filter { $0.conversationKey == key }.sorted { $0.date < $1.date }
     }
 
-    var unreadCount: Int { messages.filter { !$0.isOutgoing && !$0.isRead }.count }
+    var unreadCount: Int { messages.filter { !$0.isOutgoing && !$0.isRead && !blockList.blocks($0.peer) }.count }
 
     /// Whether the message was accepted. How it goes from there shows in its status.
     /// With `showing` false, it leaves whatever is open in Messages alone.
@@ -655,6 +707,10 @@ final class PhoneModel {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let recipient = PhoneNumber.dialString(peer)
         guard !body.isEmpty, !recipient.isEmpty else { return false }
+        guard !isBlocked(recipient) else {
+            offerToUnblock(recipient)
+            return false
+        }
         guard let account = account(accountID) ?? messagingAccounts.first, let agent = agents[account.id] else {
             alert = AppAlert(title: "Can't send message", message: "Add a SIP account with messaging turned on in Settings.")
             return false
@@ -781,6 +837,10 @@ final class PhoneModel {
 
     /// `accountID` is the one to write from, if texting is on for it.
     func startConversation(with peer: String, from accountID: UUID? = nil) {
+        guard !isBlocked(peer) else {
+            offerToUnblock(peer) { self.startConversation(with: peer, from: accountID) }
+            return
+        }
         section = .messages
         let account = messagingAccounts.first { $0.id == accountID } ?? messagingAccounts.first
         if let account {
@@ -803,7 +863,8 @@ final class PhoneModel {
     func recentPeople(matching query: String, limit: Int = 4) -> [RecentPerson] {
         let voicemail = Set(accounts.map(\.voicemailNumber))
         return RecentPerson.matching(query, conversations: conversations,
-                                     history: history.filter { !voicemail.contains($0.remoteUser) }, limit: limit) { displayName(for: $0, name: $1, account: $2) }
+                                     history: history.filter { !voicemail.contains($0.remoteUser) && !blockList.blocks($0.remoteUser) },
+                                     limit: limit) { displayName(for: $0, name: $1, account: $2) }
     }
 
     private func received(_ incoming: IncomingMessage) {
@@ -815,6 +876,7 @@ final class PhoneModel {
                                   isRead: visible, attachments: incoming.attachments.isEmpty ? nil : incoming.attachments)
         messages.append(message)
         Storage.save(messages, to: "messages.json")
+        guard !blockList.blocks(message.peer) else { return } // Kept in case they're unblocked.
         if !visible {
             NotificationManager.shared.notifyMessage(message, title: displayName(for: message.peer, name: message.peerName, account: message.accountID))
         } else if UserDefaults.standard.bool(forKey: Preferences.messageSounds) {

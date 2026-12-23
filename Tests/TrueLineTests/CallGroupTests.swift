@@ -27,6 +27,45 @@ final class CallGroupTests: XCTestCase {
         XCTAssertTrue(CallGroup.groups([]).isEmpty)
     }
 
+    func testBlocksANumberHoweverItIsWritten() throws {
+        var list = BlockList()
+        for user in [" +1 (202) 555-0147", "2025550147", "Bob "] { list.block(user) }
+        XCTAssertEqual(list.numbers, ["+12025550147", "Bob"])
+        for user in ["2025550147", "+12025550147", "(202) 555-0147", "sip:+12025550147@example.com", "bob"] {
+            XCTAssertTrue(list.blocks(user), user)
+        }
+        for user in ["2025550148", "5550147", "bobby", "", "anonymous"] { XCTAssertFalse(list.blocks(user), user) }
+        XCTAssertEqual(try JSONDecoder().decode(BlockList.self, from: JSONEncoder().encode(list)), list)
+
+        list.unblock("12025550147")
+        XCTAssertFalse(list.blocks("+12025550147"))
+        XCTAssertEqual(list.numbers, ["Bob"])
+    }
+
+    func testBlocksHiddenNumbersOnlyAllTogether() {
+        var list = BlockList()
+        for user in ["anonymous", "Restricted", "anonymous.invalid", "", " ", "Dana Reed"] {
+            XCTAssertFalse(BlockList.canBlock(user), user)
+            list.block(user)
+        }
+        XCTAssertTrue(list.numbers.isEmpty)
+        XCTAssertFalse(list.blocks("anonymous"))
+        list.blocksHiddenNumbers = true
+        for user in ["anonymous", "Restricted", "anonymous.invalid"] { XCTAssertTrue(list.blocks(user), user) }
+        XCTAssertFalse(list.blocks("+12025550147"))
+        XCTAssertFalse(list.contains("anonymous"), "there is nothing on the list to unblock")
+    }
+
+    func testBlockedCallersAreNotMissed() {
+        var blocked = call("a", minutesAgo: 1, .blocked), silenced = call("a", minutesAgo: 2, .blocked)
+        blocked.detail = CallRecord.blockedCaller
+        silenced.detail = CallRecord.doNotDisturb
+        XCTAssertFalse(blocked.isMissed)
+        XCTAssertTrue(silenced.isMissed)
+        XCTAssertEqual(CallGroup.groups([blocked, silenced]).count, 2)
+        XCTAssertEqual(CallGroup.groups([blocked, blocked]).count, 1)
+    }
+
     func testKeepsDifferentCallsApart() {
         let first = call("a", minutesAgo: 1, .failed)
         for other in [call("a", minutesAgo: 2, .missed), call("a", minutesAgo: 2, .failed, out: true),

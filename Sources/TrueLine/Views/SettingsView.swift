@@ -385,6 +385,7 @@ private struct GeneralSettings: View {
                 Toggle("Ask before calling from links", isOn: $confirmLinkCalls)
                 Toggle("Play sounds for messages", isOn: $messageSounds)
             }
+            BlockedNumbers()
             Section {
                 LabeledContent("Phone links") {
                     Button("Make TrueLine the Default") { makeDefaultHandler() }
@@ -429,6 +430,47 @@ private struct GeneralSettings: View {
             }
             defaultHandlerMessage = failed ? "macOS didn't allow the change. Try again from the installed app." : "TrueLine now opens phone links."
         }
+    }
+}
+
+private struct BlockedNumbers: View {
+    @Environment(PhoneModel.self) private var model
+    @State private var number = ""
+
+    var body: some View {
+        Section {
+            ForEach(model.blockList.numbers, id: \.self) { number in
+                LabeledContent {
+                    Button("Unblock") { model.changeBlockList { $0.unblock(number) } }
+                        .accessibilityLabel("Unblock \(PhoneNumber.pretty(number))")
+                } label: {
+                    if let name = model.blockedName(number) { Text(name) }
+                    Text(PhoneNumber.pretty(number))
+                }
+            }
+            HStack {
+                TextField("Number to block", text: $number, prompt: Text("Number to block"))
+                    .labelsHidden()
+                    .multilineTextAlignment(.leading)
+                    .onSubmit(block)
+                Button("Block", action: block)
+                    .disabled(!BlockList.canBlock(number))
+            }
+            Toggle("Block callers who hide their number", isOn: Binding(get: { model.blockList.blocksHiddenNumbers }, set: { isOn in
+                model.changeBlockList { $0.blocksHiddenNumbers = isOn }
+            }))
+        } header: {
+            Text("Blocked Numbers")
+        } footer: {
+            Text("Blocked callers never ring. Their texts are hidden and come back if you unblock them.")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+
+    private func block() {
+        guard BlockList.canBlock(number) else { return }
+        model.changeBlockList { $0.block(number) }
+        number = ""
     }
 }
 

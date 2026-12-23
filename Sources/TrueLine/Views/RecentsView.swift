@@ -114,6 +114,11 @@ struct RecentsView: View {
             NSPasteboard.general.setString(record.remoteUser, forType: .string)
         }
         Divider()
+        if model.isBlocked(record.remoteUser) {
+            Button("Unblock Caller") { model.changeBlockList { $0.unblock(record.remoteUser) } }
+        } else if BlockList.canBlock(record.remoteUser) {
+            Button("Block Caller…") { model.askToBlock([record.remoteUser], name: model.displayName(for: record)) }
+        }
         Button("Delete from Recents", role: .destructive) {
             delete(selection.contains(group.id) ? selection : [group.id])
         }
@@ -189,7 +194,7 @@ private struct RecentRow: View {
         switch record.outcome {
         case .answered: parts.append(Format.spokenDuration(record.duration))
         case .missed: parts.append(record.detail.map { "Missed: \($0)" } ?? "Missed")
-        case .blocked: parts.append("Silenced by Do Not Disturb")
+        case .blocked: parts.append(record.isFromBlockedCaller ? "Blocked" : "Silenced by Do Not Disturb")
         case .declined: parts.append("Declined")
         case .busy: parts.append("Busy")
         case .cancelled: parts.append(record.detail ?? (record.direction == .outgoing ? "Cancelled" : "Missed"))
