@@ -25,7 +25,7 @@ struct KnownNames {
     func name(for peer: String, account: UUID?) -> String? { names[Self.key(peer, account)] }
 
     /// A phone number is the same person on every account. "101" and "reception" aren't.
-    private static func key(_ peer: String, _ account: UUID?) -> String {
+    static func key(_ peer: String, _ account: UUID?) -> String {
         let key = PhoneNumber.matchKey(peer)
         return key.count >= 7 && key.allSatisfy(\.isNumber) ? key : "\(account?.uuidString ?? "")|\(key)"
     }

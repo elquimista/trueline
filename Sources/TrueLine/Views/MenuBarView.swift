@@ -12,7 +12,7 @@ struct MenuBarView: View {
 
     var body: some View {
         @Bindable var model = model
-        let people = model.callSuggestions(for: number, limit: 3)
+        let people = suggestions
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 AppGlyph(size: 22)
@@ -42,7 +42,7 @@ struct MenuBarView: View {
             if notFound {
                 Text(Suggestion.notFound(number)).font(.system(size: 11)).foregroundStyle(Color.callRed)
             }
-            CallSuggestions(people: people, highlighted: Suggestion.toCall(number, from: people)?.id, showsPhone: false) { call($0.number) }
+            CallSuggestions(people: people, highlighted: Suggestion.toCall(number, from: people)?.id, showsPhone: false) { call($0.number, from: $0.accountID) }
 
             if !model.calls.isEmpty {
                 Divider()
@@ -122,11 +122,21 @@ struct MenuBarView: View {
 
     private func call() {
         guard !number.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        if let found = Suggestion.number(for: number, from: model.callSuggestions(for: number, limit: 3)) { call(found) } else { notFound = true }
+        let people = suggestions
+        guard let found = Suggestion.number(for: number, from: people) else {
+            notFound = true
+            return
+        }
+        call(found, from: Suggestion.toCall(number, from: people)?.accountID)
     }
 
-    private func call(_ found: String) {
-        model.call(found)
+    private var suggestions: [Suggestion] {
+        model.callSuggestions(for: number, limit: 3, accounts: model.accountsToSearch(first: model.defaultAccountID))
+    }
+
+    /// `account` is the one that knows them, if any.
+    private func call(_ found: String, from account: UUID?) {
+        model.call(found, from: account)
         number = ""
     }
 }

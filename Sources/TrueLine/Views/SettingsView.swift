@@ -33,6 +33,7 @@ private struct AccountsSettings: View {
     @Environment(PhoneModel.self) private var model
     @State private var selection: UUID?
     @State private var adding = false
+    @State private var confirmingDelete = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -56,8 +57,7 @@ private struct AccountsSettings: View {
                         selection = nil
                     } label: { Image(systemName: "plus").frame(width: 24, height: 20) }
                     Button {
-                        if let selection { model.deleteAccount(selection) }
-                        selection = model.accounts.first?.id
+                        if let selection, model.contacts.lists.own[selection]?.contacts.isEmpty == false { confirmingDelete = true } else { delete() }
                     } label: { Image(systemName: "minus").frame(width: 24, height: 20) }
                     .disabled(selection == nil)
                     Spacer()
@@ -92,6 +92,17 @@ private struct AccountsSettings: View {
             if selection == nil { selection = model.accounts.first?.id }
             if model.accounts.isEmpty { adding = true }
         }
+        .alert("Delete “\(model.account(selection)?.title ?? "")”?", isPresented: $confirmingDelete) {
+            Button("Delete", role: .destructive, action: delete)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The account's own contacts will be deleted too. You can't undo this.")
+        }
+    }
+
+    private func delete() {
+        if let selection { model.deleteAccount(selection) }
+        selection = model.accounts.first?.id
     }
 }
 
@@ -172,6 +183,17 @@ struct AccountForm: View {
             }
 
             Section {
+                Picker("Contacts", selection: $account.contactSource) {
+                    ForEach(ContactSource.allCases) { Text($0.displayName).tag($0) }
+                }
+            } footer: {
+                Text(contactsNote)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Section {
                 DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
                     TextField("Auth username", text: $account.authUsername, prompt: Text("Same as username"))
                     TextField("Outbound proxy", text: $account.outboundProxy, prompt: Text("Optional, host:port"))
@@ -207,6 +229,17 @@ struct AccountForm: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var contactsNote: String {
+        let count = model.contacts.lists.own[account.id]?.contacts.count ?? 0
+        switch account.contactSource {
+        case .mac where count > 0:
+            return "Names come from the Contacts app on your Mac. This account's own list (\(count)) is kept in case you want it back."
+        case .mac: return "Names come from the Contacts app on your Mac."
+        case .own: return "This account gets a list of its own, which you keep in TrueLine. Your Mac's contacts aren't used for it."
+        case .both: return "This account gets a list of its own, which you keep in TrueLine, and your Mac's contacts. If someone is in both, its own list counts."
+        }
     }
 
     private var encryptionNote: String? {

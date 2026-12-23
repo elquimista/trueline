@@ -15,6 +15,7 @@ enum Preferences {
     static let ringDevice = "ringDeviceUID"
     static let settingsTab = "settingsTab"
     static let defaultAccount = "defaultAccount"
+    static let contactList = "contactList"
     static let messageSounds = "messageSounds"
     static let checkForUpdates = "checkForUpdates"
     static let lastUpdateCheck = "lastUpdateCheck"

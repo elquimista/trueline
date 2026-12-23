@@ -36,9 +36,9 @@ struct KeypadView: View {
 
                 // They push the keys down, so not while someone is clicking those.
                 if model.dialText != clicked {
-                    let people = model.callSuggestions(for: model.dialText)
+                    let people = suggestions
                     CallSuggestions(people: people, highlighted: Suggestion.toCall(model.dialText, from: people)?.id) {
-                        model.call($0.number, from: selectedAccount?.id)
+                        model.call($0.number, from: $0.listAccountID ?? selectedAccount?.id)
                     }
                 }
 
@@ -114,6 +114,10 @@ struct KeypadView: View {
         .fixedSize()
     }
 
+    private var suggestions: [Suggestion] {
+        model.callSuggestions(for: model.dialText, accounts: model.accountsToSearch(first: selectedAccount?.id))
+    }
+
     private var selectedAccount: AccountConfiguration? {
         model.account(accountID) ?? model.defaultAccount
     }
@@ -125,8 +129,8 @@ struct KeypadView: View {
             Text(Suggestion.notFound(text))
                 .font(.system(size: 13))
                 .foregroundStyle(Color.callRed)
-        } else if let contact = model.contacts.contact(for: text), text.filter(\.isNumber).count >= 3 {
-            Text("\(contact.name) · \(model.contacts.label(for: text) ?? "phone")")
+        } else if let match = model.contacts.lists.find(text, account: selectedAccount?.id), text.filter(\.isNumber).count >= 3 {
+            Text("\(match.contact.name) · \(match.number.label)")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
         } else if text.filter(\.isNumber).count >= 10 {
@@ -168,8 +172,9 @@ struct KeypadView: View {
             if let last = model.history.first(where: { $0.direction == .outgoing }) { model.dialText = last.remoteUser }
             return
         }
-        if let number = Suggestion.number(for: text, from: model.callSuggestions(for: text)) {
-            model.call(number, from: selectedAccount?.id)
+        let people = suggestions
+        if let number = Suggestion.number(for: text, from: people) {
+            model.call(number, from: Suggestion.toCall(text, from: people)?.listAccountID ?? selectedAccount?.id)
         } else {
             notFound = true
         }

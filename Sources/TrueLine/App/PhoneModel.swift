@@ -70,7 +70,9 @@ final class PhoneModel {
 
     // MARK: Accounts
 
-    private(set) var accounts: [AccountConfiguration] = []
+    private(set) var accounts: [AccountConfiguration] = [] {
+        didSet { contacts.use(accounts) }
+    }
     private(set) var registration: [UUID: RegistrationState] = [:]
     private(set) var voicemail: [UUID: VoicemailStatus] = [:]
     var defaultAccountID: UUID? {
@@ -111,6 +113,8 @@ final class PhoneModel {
     var alert: AppAlert?
 
     let contacts = ContactsStore()
+    /// The contact that's open for editing, which may be a new one.
+    var editedContact: PhoneContact?
     let engine = PhoneEngine.shared
     private let ringer = Ringer()
     private var agents: [UUID: SIPAgent] = [:]
@@ -150,6 +154,7 @@ final class PhoneModel {
         for i in messages.indices where messages[i].status == .sending {
             messages[i].status = .failed("Not sent")
         }
+        contacts.loadOwn()
         blockList = Storage.load(BlockList.self, from: "blocked.json") ?? BlockList()
         drafts = Storage.load(Drafts.self, from: "drafts.json") ?? Drafts()
         defaultAccountID = UserDefaults.standard.string(forKey: Preferences.defaultAccount).flatMap(UUID.init(uuidString:))
@@ -251,7 +256,15 @@ final class PhoneModel {
     func saveAccount(_ account: AccountConfiguration, password: String?) {
         if let password { Keychain.setPassword(password, for: account.id) }
         if let index = accounts.firstIndex(where: { $0.id == account.id }) {
+            let old = accounts[index]
+            var before = old
+            before.contactSource = account.contactSource
             accounts[index] = account
+            if before == account, before != old, password == nil {
+                // Contacts are no reason to sign in again, which would end a call.
+                Storage.save(accounts, to: "accounts.json")
+                return
+            }
         } else {
             accounts.append(account)
             if defaultAccountID == nil { defaultAccountID = account.id }
@@ -267,6 +280,7 @@ final class PhoneModel {
         accounts.removeAll { $0.id == id }
         registration[id] = nil
         Keychain.deletePassword(for: id)
+        if contacts.lists.own[id] != nil { contacts.deleteOwn(of: id) }
         if defaultAccountID == id { defaultAccountID = accounts.first?.id }
         Storage.save(accounts, to: "accounts.json")
     }
@@ -621,6 +635,30 @@ final class PhoneModel {
         refreshBadges()
     }
 
+    // MARK: - Contacts
+
+    /// Opens an empty contact for this account's own list.
+    func addContact(to accountID: UUID) {
+        editedContact = PhoneContact(id: UUID().uuidString, name: "", organization: "", numbers: [], accountID: accountID)
+    }
+
+    /// Someone who could be added to the account's own list. Nil if it has none, or if they're in it.
+    func newContact(for user: String, name: String?, account accountID: UUID) -> PhoneContact? {
+        guard account(accountID)?.contactSource.usesOwn == true, BlockList.canBlock(user),
+              contacts.lists.own[accountID]?.find(user) == nil else { return nil }
+        return PhoneContact(id: UUID().uuidString, name: personName(for: user, name: name, account: accountID) ?? "", organization: "",
+                            numbers: [.init(label: "phone", value: user)], accountID: accountID)
+    }
+
+    func canText(_ contact: PhoneContact) -> Bool {
+        messagingAccounts.contains { contact.accountID == nil || $0.id == contact.accountID }
+    }
+
+    func askToDelete(_ contact: PhoneContact) {
+        alert = AppAlert(title: "Delete \(contact.name)?", message: "They'll be removed from this account's contacts. You can't undo this.",
+                         action: .init(title: "Delete", isDestructive: true) { self.contacts.delete(contact) })
+    }
+
     // MARK: - Blocking
 
     func isBlocked(_ user: String) -> Bool { blockList.contains(user) }
@@ -719,7 +757,7 @@ final class PhoneModel {
             return false
         }
         let message = ChatMessage(id: UUID(), accountID: account.id, peer: recipient,
-                                  peerName: contacts.name(for: recipient), text: body, date: Date(), isOutgoing: true,
+                                  peerName: contacts.name(for: recipient, account: account.id), text: body, date: Date(), isOutgoing: true,
                                   status: .sending, isRead: true)
         messages.append(message)
         submit(message, to: agent)
@@ -874,7 +912,7 @@ final class PhoneModel {
         let key = Conversation.key(accountID: incoming.accountID, peer: incoming.fromUser)
         let visible = isViewing(key)
         let message = ChatMessage(id: incoming.id, accountID: incoming.accountID, peer: incoming.fromUser,
-                                  peerName: contacts.name(for: incoming.fromUser) ?? incoming.fromName,
+                                  peerName: contacts.name(for: incoming.fromUser, account: incoming.accountID) ?? incoming.fromName,
                                   text: incoming.text, date: incoming.date, isOutgoing: false, status: .received,
                                   isRead: visible, attachments: incoming.attachments.isEmpty ? nil : incoming.attachments)
         messages.append(message)
@@ -907,7 +945,7 @@ final class PhoneModel {
 
     /// Who this is, if known: a contact, or else the name that came with this call or text, or with an earlier one.
     func personName(for user: String, name: String?, account: UUID?) -> String? {
-        if let contact = contacts.name(for: user) { return contact }
+        if let contact = contacts.name(for: user, account: account) { return contact }
         if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { return name }
         // A call only joins the others once it's over.
         let current = calls.first { $0.remoteUser == user && $0.accountID == account && $0.remoteName?.isEmpty == false }

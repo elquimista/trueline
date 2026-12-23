@@ -3,31 +3,14 @@ import Foundation
 import Observation
 import TrueLineKit
 
-struct PhoneContact: Identifiable, Hashable {
-    struct Number: Hashable, Identifiable {
-        var label: String
-        var value: String
-        var id: String { label + value }
-    }
-
-    let id: String
-    var name: String
-    var organization: String
-    var numbers: [Number]
-    var thumbnail: Data?
-
-    var initials: String { Avatar.initials(for: name) }
-}
-
-/// Read-only access to the system address book for caller names, photos and the Contacts tab.
+/// The Mac's contacts, which are only read, and the lists that accounts keep here.
 @MainActor
 @Observable
 final class ContactsStore {
     enum Access { case notDetermined, granted, denied }
 
     private(set) var access: Access
-    private(set) var contacts: [PhoneContact] = []
-    private var index: [String: (PhoneContact, String)] = [:]
+    private(set) var lists = ContactLists()
     private let store = CNContactStore()
     private var observer: NSObjectProtocol?
 
@@ -81,45 +64,37 @@ final class ContactsStore {
                                            numbers: numbers, thumbnail: contact.thumbnailImageData))
             }
             DispatchQueue.main.async {
-                self.contacts = result
-                var index: [String: (PhoneContact, String)] = [:]
-                for contact in result {
-                    for number in contact.numbers {
-                        index[PhoneNumber.matchKey(number.value)] = (contact, number.label)
-                    }
-                }
-                self.index = index
+                self.lists.mac = ContactIndex(result)
             }
         }
     }
 
-    func contact(for number: String) -> PhoneContact? {
-        index[PhoneNumber.matchKey(number)]?.0
+    // MARK: - Accounts and their own lists
+
+    /// Which lists the accounts use.
+    func use(_ accounts: [AccountConfiguration]) { lists.accounts = accounts.map { ($0.id, $0.contactSource) } }
+
+    func loadOwn() {
+        var loaded = ContactLists(own: Storage.load([PhoneContact].self, from: "contacts.json") ?? [])
+        (loaded.mac, loaded.accounts) = (lists.mac, lists.accounts)
+        lists = loaded
     }
 
-    func label(for number: String) -> String? {
-        index[PhoneNumber.matchKey(number)]?.1
+    func save(_ contact: PhoneContact) { change { $0.save(contact) } }
+    func delete(_ contact: PhoneContact) { change { $0.delete(contact) } }
+    func deleteOwn(of account: UUID) { change { $0.deleteOwn(of: account) } }
+
+    private func change(_ change: (inout ContactLists) -> Void) {
+        change(&lists)
+        Storage.save(lists.allOwn, to: "contacts.json")
     }
 
-    func name(for number: String) -> String? {
-        contact(for: number)?.name
-    }
+    // MARK: - Finding people
 
-    func search(_ text: String, limit: Int = 4) -> [(PhoneContact, PhoneContact.Number)] {
-        let query = text.trimmingCharacters(in: .whitespaces)
-        guard query.count >= 2 else { return [] }
-        let digits = query.filter(\.isNumber)
-        var out: [(PhoneContact, PhoneContact.Number)] = []
-        for contact in contacts {
-            if contact.name.localizedCaseInsensitiveContains(query) {
-                out.append((contact, contact.numbers[0]))
-            } else if digits.count >= 3, let match = contact.numbers.first(where: { $0.value.filter(\.isNumber).contains(digits) }) {
-                out.append((contact, match))
-            }
-            if out.count >= limit { break }
-        }
-        return out
-    }
+    /// Without an account, this goes by the lists of all of them.
+    func contact(for number: String, account: UUID?) -> PhoneContact? { lists.find(number, account: account)?.contact }
+    func label(for number: String, account: UUID?) -> String? { lists.find(number, account: account)?.number.label }
+    func name(for number: String, account: UUID?) -> String? { contact(for: number, account: account)?.name }
 
     private nonisolated static func label(_ raw: String?) -> String {
         guard let raw else { return "phone" }

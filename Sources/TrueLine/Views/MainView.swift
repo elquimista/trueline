@@ -28,6 +28,7 @@ struct MainView: View {
         .onAppear {
             model.openMainWindowAction = { openWindow(id: "main") }
         }
+        .sheet(item: $model.editedContact) { ContactEditor(contact: $0) }
         .alert(item: $model.alert) { alert in
             guard let action = alert.action else { return Alert(title: Text(alert.title), message: Text(alert.message)) }
             let title = Text(action.title)

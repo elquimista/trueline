@@ -59,7 +59,7 @@ private struct IncomingCallCard: View {
     @State private var pulse = false
 
     var body: some View {
-        let contact = model.contacts.contact(for: call.remoteUser)
+        let contact = model.contacts.contact(for: call.remoteUser, account: call.accountID)
         Card {
             VStack(spacing: 12) {
                 HStack(spacing: 12) {
@@ -132,7 +132,7 @@ private struct IncomingCallCard: View {
     private var subtitle: String {
         var parts: [String] = []
         if model.personName(for: call) != nil {
-            parts.append(model.contacts.label(for: call.remoteUser).map { "\($0) " } ?? "")
+            parts.append(model.contacts.label(for: call.remoteUser, account: call.accountID).map { "\($0) " } ?? "")
             parts[0] += PhoneNumber.pretty(call.remoteUser)
         }
         if model.accounts.count > 1, let account = model.account(call.accountID) { parts.append("to \(account.title)") }
@@ -160,7 +160,7 @@ private struct ActiveCallCard: View {
     @FocusState private var transferFocused: Bool
 
     var body: some View {
-        let contact = model.contacts.contact(for: call.remoteUser)
+        let contact = model.contacts.contact(for: call.remoteUser, account: call.accountID)
         let ended = call.phase.isEnded
         Card {
             VStack(spacing: 14) {
@@ -330,7 +330,7 @@ private struct ActiveCallCard: View {
         }
     }
 
-    private var transferSuggestions: [Suggestion] { model.callSuggestions(for: transferTarget, limit: 3, except: call.remoteUser) }
+    private var transferSuggestions: [Suggestion] { model.callSuggestions(for: transferTarget, limit: 3, accounts: [call.accountID], except: call.remoteUser) }
 
     private var transferField: some View {
         let people = transferSuggestions
@@ -440,7 +440,7 @@ private struct CompactCallCard: View {
     var expand: () -> Void
 
     var body: some View {
-        let contact = model.contacts.contact(for: call.remoteUser)
+        let contact = model.contacts.contact(for: call.remoteUser, account: call.accountID)
         Card {
             HStack(spacing: 10) {
                 Avatar(name: model.personName(for: call) ?? "", imageData: contact?.thumbnail, size: 30)

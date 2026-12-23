@@ -36,6 +36,23 @@ public enum MediaEncryption: String, Codable, CaseIterable, Identifiable, Sendab
     }
 }
 
+/// Whose contacts an account goes by.
+public enum ContactSource: String, Codable, CaseIterable, Identifiable, Sendable {
+    case mac, own, both
+
+    public var id: String { rawValue }
+    public var usesMac: Bool { self != .own }
+    public var usesOwn: Bool { self != .mac }
+
+    public var displayName: String {
+        switch self {
+        case .mac: return "Mac Contacts"
+        case .own: return "Its Own List"
+        case .both: return "Both"
+        }
+    }
+}
+
 /// Everything needed to sign in to a SIP account. The password lives in the Keychain, not here.
 public struct AccountConfiguration: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID = UUID()
@@ -66,13 +83,14 @@ public struct AccountConfiguration: Codable, Identifiable, Hashable, Sendable {
     public var voicemailNumber: String = ""
     /// Whether texting is offered for this account.
     public var messagingEnabled: Bool = true
+    public var contactSource: ContactSource = .mac
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
         case id, label, displayName, username, authUsername, domain, outboundProxy, transport, registers,
              registrationInterval, isEnabled, stunServer, allowInsecureTLS, acceptCallsFromAnyAddress,
-             voicemailNumber, messagingEnabled, chosenEncryption
+             voicemailNumber, messagingEnabled, chosenEncryption, contactSource
     }
 
     public init(from decoder: Decoder) throws {
@@ -95,6 +113,8 @@ public struct AccountConfiguration: Codable, Identifiable, Hashable, Sendable {
         acceptCallsFromAnyAddress = try c.decodeIfPresent(Bool.self, forKey: .acceptCallsFromAnyAddress) ?? d.acceptCallsFromAnyAddress
         voicemailNumber = try c.decodeIfPresent(String.self, forKey: .voicemailNumber) ?? d.voicemailNumber
         messagingEnabled = try c.decodeIfPresent(Bool.self, forKey: .messagingEnabled) ?? d.messagingEnabled
+        // A choice from a later version mustn't cost them their accounts.
+        contactSource = (try? c.decodeIfPresent(ContactSource.self, forKey: .contactSource)) ?? d.contactSource
     }
 
     /// Encryption for call audio. Without TLS the keys would be readable on the way, so then it has to be asked for.

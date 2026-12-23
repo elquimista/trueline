@@ -166,6 +166,9 @@ private struct ConversationList: View {
             Button("Mark as Unread") { model.markUnread(conversation.id) }
         }
         Button("Call") { model.call(conversation.peer, from: conversation.accountID) }
+        if let contact = model.newContact(for: conversation.peer, name: conversation.peerName, account: conversation.accountID) {
+            Button("Add to Contacts…") { model.editedContact = contact }
+        }
         Divider()
         if BlockList.canBlock(conversation.peer) {
             Button("Block Person…") { model.askToBlock([conversation.peer], name: model.displayName(for: conversation)) }
@@ -183,7 +186,7 @@ private struct ConversationRow: View {
     var query = ""
 
     var body: some View {
-        let contact = model.contacts.contact(for: conversation.peer)
+        let contact = model.contacts.contact(for: conversation.peer, account: conversation.accountID)
         let isUnread = found == nil && conversation.unreadCount > 0
         HStack(alignment: .top, spacing: 10) {
             Circle()
@@ -247,7 +250,7 @@ private struct ThreadView: View {
         let accountID = messages.last?.accountID
         // Only their own messages say who they are, unless they're a contact.
         let name = model.personName(for: peer, name: messages.last { $0.peerName != nil }?.peerName, account: accountID)
-        let contact = model.contacts.contact(for: peer)
+        let contact = model.contacts.contact(for: peer, account: accountID)
         let title = name ?? PhoneNumber.pretty(peer)
         let subtitle = subtitle(peer: peer, title: title, accountID: accountID)
         VStack(spacing: 0) {
@@ -566,8 +569,8 @@ private struct NewMessageView: View {
 
     private var suggestions: ([Suggestion], [Suggestion]) {
         let typed = model.newMessageRecipient
-        // A contact's whole number needs no more contacts.
-        return model.suggestions(for: typed, recent: 4, contacts: model.contacts.contact(for: typed) == nil ? 6 : 0)
+        let accounts = model.accountsToSearch(first: accountID).filter { id in model.messagingAccounts.contains { $0.id == id } }
+        return model.suggestions(for: typed, recent: 4, contacts: 6, accounts: accounts)
     }
 
     /// Settles on who was typed, if anyone. False if there's nobody to write to.
@@ -585,7 +588,7 @@ private struct NewMessageView: View {
         return true
     }
 
-    /// `account` is the one they were last in touch with, if any.
+    /// `account` is the one that knows them, if any.
     private func choose(_ number: String, account: UUID?) {
         model.drafts.choose(number)
         if model.messagingAccounts.contains(where: { $0.id == account }) { model.newMessageAccountID = account }

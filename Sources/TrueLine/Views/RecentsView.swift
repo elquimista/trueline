@@ -113,6 +113,9 @@ struct RecentsView: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(record.remoteUser, forType: .string)
         }
+        if let contact = model.newContact(for: record.remoteUser, name: record.remoteName, account: record.accountID) {
+            Button("Add to Contacts…") { model.editedContact = contact }
+        }
         Divider()
         if model.isBlocked(record.remoteUser) {
             Button("Unblock Caller") { model.changeBlockList { $0.unblock(record.remoteUser) } }
@@ -134,7 +137,7 @@ private struct RecentRow: View {
 
     var body: some View {
         let name = model.displayName(for: record)
-        let contact = model.contacts.contact(for: record.remoteUser)
+        let contact = model.contacts.contact(for: record.remoteUser, account: record.accountID)
         HStack(spacing: 12) {
             Avatar(name: model.personName(for: record) ?? "", imageData: contact?.thumbnail, size: 34)
             VStack(alignment: .leading, spacing: 2) {
@@ -186,9 +189,9 @@ private struct RecentRow: View {
 
     private var subtitle: String {
         var parts: [String] = []
-        if let label = model.contacts.label(for: record.remoteUser) {
+        if let label = model.contacts.label(for: record.remoteUser, account: record.accountID) {
             parts.append(label)
-        } else if model.contacts.contact(for: record.remoteUser) == nil, model.personName(for: record) != nil {
+        } else if model.contacts.contact(for: record.remoteUser, account: record.accountID) == nil, model.personName(for: record) != nil {
             parts.append(PhoneNumber.pretty(record.remoteUser))
         }
         switch record.outcome {
