@@ -81,7 +81,7 @@ private struct ConversationList: View {
             Button("Delete", role: .destructive) { model.deleteConversation(conversation.id) }
             Button("Cancel", role: .cancel) {}
         } message: { conversation in
-            Text("All messages with \(model.displayName(for: conversation.peer, name: conversation.peerName)) will be deleted from this Mac. You can't undo this.")
+            Text("All messages with \(model.displayName(for: conversation)) will be deleted from this Mac. You can't undo this.")
         }
     }
 
@@ -188,10 +188,10 @@ private struct ConversationRow: View {
                 .frame(width: 8, height: 8)
                 .padding(.top, 14)
                 .padding(.trailing, -4)
-            Avatar(name: contact?.name ?? conversation.peerName ?? "", imageData: contact?.thumbnail, size: 36)
+            Avatar(name: model.personName(for: conversation) ?? "", imageData: contact?.thumbnail, size: 36)
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text(model.displayName(for: conversation.peer, name: conversation.peerName))
+                    Text(model.displayName(for: conversation))
                         .font(.system(size: 13, weight: isUnread ? .semibold : .medium))
                         .lineLimit(1)
                     Spacer()
@@ -243,13 +243,13 @@ private struct ThreadView: View {
         let peer = messages.last?.peer ?? ""
         let accountID = messages.last?.accountID
         // Only their own messages say who they are, unless they're a contact.
-        let peerName = messages.last { $0.peerName != nil }?.peerName
+        let name = model.personName(for: peer, name: messages.last { $0.peerName != nil }?.peerName, account: accountID)
         let contact = model.contacts.contact(for: peer)
-        let title = model.displayName(for: peer, name: peerName)
+        let title = name ?? PhoneNumber.pretty(peer)
         let subtitle = subtitle(peer: peer, title: title, accountID: accountID)
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Avatar(name: contact?.name ?? peerName ?? "", imageData: contact?.thumbnail, size: 30)
+                Avatar(name: name ?? "", imageData: contact?.thumbnail, size: 30)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title)
                         .font(.system(size: 13, weight: .semibold))

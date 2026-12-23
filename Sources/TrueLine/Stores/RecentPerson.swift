@@ -26,27 +26,32 @@ struct RecentPerson: Identifiable, Equatable {
         return (wasCall ? "called " : "texted ") + when
     }
 
-    private static let withheld: Set<String> = ["anonymous", "unknown", "unavailable", "restricted", "private"]
+    // Dialing "maya" when no phone has that name leaves a failed call to "maya". That isn't someone to suggest,
+    // least of all before the real Maya.
+    private static func isReal(_ call: CallRecord) -> Bool {
+        call.direction == .incoming || !call.remoteUser.contains(where: \.isLetter) || [.answered, .busy, .declined].contains(call.outcome)
+    }
+
+    private static func isReal(_ conversation: Conversation) -> Bool {
+        if conversation.hasReceived || !conversation.peer.contains(where: \.isLetter) { return true }
+        if case .failed = conversation.lastMessage.status { return false }
+        return true
+    }
 
     /// People whose name or number contains `query`, latest first, each of them once.
     static func matching(_ query: String, conversations: [Conversation], history: [CallRecord], limit: Int,
-                         name: (_ peer: String, _ peerName: String?) -> String) -> [RecentPerson] {
+                         name: (_ peer: String, _ peerName: String?, _ account: UUID) -> String) -> [RecentPerson] {
         let query = query.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return [] }
 
-        let texted = conversations.map { (account: $0.accountID, peer: $0.peer, name: $0.peerName, date: $0.lastMessage.date, call: false) }
-        let called = history.map { (account: $0.accountID, peer: $0.remoteUser, name: $0.remoteName, date: $0.startedAt, call: true) }
+        let texted = conversations.filter(isReal).map { (account: $0.accountID, peer: $0.peer, name: $0.peerName, date: $0.lastMessage.date, call: false) }
+        let called = history.filter(isReal).map { (account: $0.accountID, peer: $0.remoteUser, name: $0.remoteName, date: $0.startedAt, call: true) }
         var found: [RecentPerson] = []
         var seen = Set<String>()
         let people = (texted + called).sorted { $0.date > $1.date }.map { (key: PhoneNumber.matchKey($0.peer), person: $0) }
-        // Calling someone back doesn't say who they are, but their own calls and texts may.
-        var names: [String: String] = [:]
-        for (key, person) in people where names[key] == nil {
-            if let name = person.name, !name.trimmingCharacters(in: .whitespaces).isEmpty { names[key] = name }
-        }
         for (key, person) in people {
-            guard !withheld.contains(person.peer.lowercased()), seen.insert(key).inserted else { continue }
-            let shown = name(person.peer, names[key])
+            guard !KnownNames.withheld.contains(person.peer.lowercased()), seen.insert(key).inserted else { continue }
+            let shown = name(person.peer, person.name, person.account)
             guard MessageSearch.person(shown, number: person.peer, matches: query) else { continue }
             found.append(RecentPerson(accountID: person.account, peer: person.peer, name: shown, date: person.date, wasCall: person.call))
             if found.count == limit { break }

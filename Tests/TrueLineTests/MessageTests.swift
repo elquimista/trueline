@@ -87,7 +87,7 @@ final class MessageTests: XCTestCase {
         func find(_ query: String, limit: Int = 4) -> [RecentPerson] {
             RecentPerson.matching(query, conversations: [conversation("+16465550182", ago: 100, name: "Marcus Bell"), conversation("72345", ago: 50)],
                                   history: [call("6465550182", ago: 20, name: "Marcus Bell"), call("+14155550134", ago: 200, name: "Maya Ortiz"),
-                                            call("anonymous", ago: 5, name: "Mango")], limit: limit) { $1 ?? $0 }
+                                            call("anonymous", ago: 5, name: "Mango")], limit: limit) { peer, name, _ in name ?? peer }
         }
         XCTAssertEqual(find("ma").map(\.name), ["Marcus Bell", "Maya Ortiz"], "latest first, once each, nobody who hides their number")
         XCTAssertEqual(find("ma").map(\.wasCall), [true, true])
@@ -97,10 +97,38 @@ final class MessageTests: XCTestCase {
         XCTAssertEqual(find("  "), [])
         XCTAssertEqual(find("ma")[0].lastContact(now: now), "called today")
 
-        let calledBack = RecentPerson.matching("maya", conversations: [], history: [call("4155550134", ago: 10), call("+14155550134", ago: 200, name: "Maya Ortiz")],
-                                               limit: 4) { $1 ?? $0 }
+        let calls = [call("4155550134", ago: 10), call("+14155550134", ago: 200, name: "Maya Ortiz")]
+        let names = KnownNames(messages: [], history: calls)
+        let calledBack = RecentPerson.matching("maya", conversations: [], history: calls, limit: 4) { $1 ?? names.name(for: $0, account: $2) ?? $0 }
         XCTAssertEqual(calledBack.map(\.name), ["Maya Ortiz"], "still known by name after calling them back")
         XCTAssertEqual(calledBack.map(\.peer), ["4155550134"])
+
+        // They typed "maya", and no phone has that name.
+        var mistake = call("maya", ago: 5)
+        mistake.direction = .outgoing
+        mistake.outcome = .failed
+        var office = call("mailroom", ago: 6)
+        office.direction = .outgoing
+        let real = RecentPerson.matching("ma", conversations: [], history: [mistake, office, call("+14155550134", ago: 200, name: "Maya Ortiz")], limit: 4) { peer, name, _ in name ?? peer }
+        XCTAssertEqual(real.map(\.name), ["mailroom", "Maya Ortiz"])
+    }
+
+    func testRemembersNames() {
+        let other = UUID()
+        func call(_ peer: String, _ name: String?, ago: TimeInterval, on account: UUID) -> CallRecord {
+            CallRecord(id: UUID(), accountID: account, direction: .incoming, remoteUser: peer, remoteName: name, remoteURI: "", startedAt: now - ago, outcome: .answered)
+        }
+        let names = KnownNames(messages: [message("+16465550182", ago: 30, name: "Marcus Bell"), message("+16465550182", ago: 5, out: true)], history: [
+            call("4155550134", nil, ago: 10, on: account), call("4155550134", "4155550134", ago: 20, on: account),
+            call("+14155550134", "Maya Ortiz", ago: 200, on: account), call("+14155550134", "Maya Lee", ago: 900, on: account),
+            call("6465550182", "M Bell", ago: 60, on: account), call("101", "Dana Reed", ago: 40, on: account), call("anonymous", "Mango", ago: 5, on: account),
+        ])
+        XCTAssertEqual(names.name(for: "(415) 555-0134", account: account), "Maya Ortiz", "the latest name, and a number isn't one")
+        XCTAssertEqual(names.name(for: "4155550134", account: other), "Maya Ortiz", "a phone number is the same person on every account")
+        XCTAssertEqual(names.name(for: "+16465550182", account: account), "Marcus Bell", "texts say who they are too")
+        XCTAssertEqual(names.name(for: "101", account: account), "Dana Reed")
+        XCTAssertNil(names.name(for: "101", account: other), "someone else's extension on another account")
+        XCTAssertNil(names.name(for: "anonymous", account: account), "anyone can hide their number")
     }
 
     func testSearchFindsEveryText() {
@@ -174,6 +202,11 @@ final class MessageTests: XCTestCase {
         XCTAssertEqual(call("Reception"), "reception", "a phone with exactly that name")
         for text in ["510555", "+1 (510) 555-0134", "*97", "rita@example.com", "sip:rita"] { XCTAssertNil(call(text), "\(text) is dialed as typed") }
         XCTAssertNil(Suggestion.toCall("zoe", from: []))
+
+        func dial(_ text: String, _ people: [Suggestion]) -> String? { Suggestion.number(for: text, from: people) }
+        XCTAssertEqual(dial(" maya ortiz ", Array(people.suffix(1))), "+15105550134")
+        XCTAssertNil(dial("Maya Ortiz", []), "a full name can't be dialed")
+        for text in ["zoe", "+1 (510) 555-0134", "rita@example.com"] { XCTAssertEqual(dial(text, []), text, "dialed as typed") }
     }
 
     func testDraftsStayWithTheirConversation() throws {

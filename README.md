@@ -119,7 +119,7 @@ The microphone is open only while a call needs it, or while you test it in Setti
 
 ## Status and roadmap
 
-The project has 76 tests, including end-to-end flows between two agents through a digest-authenticating proxy: registration, calls with two-way Opus RTP, hold/resume, DTMF, mute, cancel, decline, unknown number, two-way texting, texts written offline, and blind and attended transfer. Encrypted calls are tested the same way, with hold/resume, fallback to plain audio and refusal when encryption is required, and the encryption itself is checked against the RFC 3711 test vectors.
+The project has 77 tests, including end-to-end flows between two agents through a digest-authenticating proxy: registration, calls with two-way Opus RTP, hold/resume, DTMF, mute, cancel, decline, unknown number, two-way texting, texts written offline, and blind and attended transfer. Encrypted calls are tested the same way, with hold/resume, fallback to plain audio and refusal when encryption is required, and the encryption itself is checked against the RFC 3711 test vectors.
 
 Not done yet, in rough priority order:
 

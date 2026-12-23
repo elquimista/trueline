@@ -79,7 +79,7 @@ struct RecentsView: View {
         model.history.filter { record in
             (filter == .all || record.isMissed)
                 && (search.isEmpty
-                    || MessageSearch.person(model.displayName(for: record.remoteUser, name: record.remoteName),
+                    || MessageSearch.person(model.displayName(for: record),
                                             number: record.remoteUser, matches: search))
         }
     }
@@ -128,10 +128,10 @@ private struct RecentRow: View {
     private var record: CallRecord { group.latest }
 
     var body: some View {
-        let name = model.displayName(for: record.remoteUser, name: record.remoteName)
+        let name = model.displayName(for: record)
         let contact = model.contacts.contact(for: record.remoteUser)
         HStack(spacing: 12) {
-            Avatar(name: contact?.name ?? record.remoteName ?? "", imageData: contact?.thumbnail, size: 34)
+            Avatar(name: model.personName(for: record) ?? "", imageData: contact?.thumbnail, size: 34)
             VStack(alignment: .leading, spacing: 2) {
                 Text(group.title(name))
                     .font(.system(size: 13, weight: .medium))
@@ -183,7 +183,7 @@ private struct RecentRow: View {
         var parts: [String] = []
         if let label = model.contacts.label(for: record.remoteUser) {
             parts.append(label)
-        } else if model.contacts.contact(for: record.remoteUser) == nil, record.remoteName != nil {
+        } else if model.contacts.contact(for: record.remoteUser) == nil, model.personName(for: record) != nil {
             parts.append(PhoneNumber.pretty(record.remoteUser))
         }
         switch record.outcome {

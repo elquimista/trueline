@@ -7,10 +7,12 @@ struct MenuBarView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @State private var number = ""
+    @State private var notFound = false
     @FocusState private var focused: Bool
 
     var body: some View {
         @Bindable var model = model
+        let people = model.callSuggestions(for: number, limit: 3)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 AppGlyph(size: 22)
@@ -37,6 +39,10 @@ struct MenuBarView: View {
                 .buttonStyle(.plain)
                 .disabled(number.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            if notFound {
+                Text(Suggestion.notFound(number)).font(.system(size: 11)).foregroundStyle(Color.callRed)
+            }
+            CallSuggestions(people: people, highlighted: Suggestion.toCall(number, from: people)?.id, showsPhone: false) { call($0.number) }
 
             if !model.calls.isEmpty {
                 Divider()
@@ -63,7 +69,7 @@ struct MenuBarView: View {
             }
 
             let recents = Array(CallGroup.groups(Array(model.history.prefix(50))).prefix(5))
-            if !recents.isEmpty {
+            if !recents.isEmpty && people.isEmpty {
                 Divider()
                 Text("Recents").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 ForEach(recents) { group in
@@ -76,7 +82,7 @@ struct MenuBarView: View {
                                 .font(.system(size: 10))
                                 .foregroundStyle(record.isMissed ? Color.callRed : .secondary)
                                 .frame(width: 14)
-                            Text(group.title(model.displayName(for: record.remoteUser, name: record.remoteName)))
+                            Text(group.title(model.displayName(for: record)))
                                 .foregroundStyle(record.isMissed ? Color.callRed : .primary)
                                 .lineLimit(1)
                             Spacer()
@@ -109,12 +115,18 @@ struct MenuBarView: View {
             .font(.system(size: 12))
         }
         .padding(12)
-        .frame(width: 290)
+        .frame(width: 330)
         .onAppear { focused = true }
+        .onChange(of: number) { notFound = false }
     }
 
     private func call() {
-        model.call(number)
+        guard !number.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        if let found = Suggestion.number(for: number, from: model.callSuggestions(for: number, limit: 3)) { call(found) } else { notFound = true }
+    }
+
+    private func call(_ found: String) {
+        model.call(found)
         number = ""
     }
 }

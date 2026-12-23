@@ -80,8 +80,13 @@ final class PhoneModel {
     private(set) var calls: [CallInfo] = [] {
         didSet { CallPanelController.shared.update(hasCalls: !calls.isEmpty) }
     }
-    private(set) var history: [CallRecord] = []
-    private(set) var messages: [ChatMessage] = []
+    private(set) var history: [CallRecord] = [] {
+        didSet { cachedNames = nil }
+    }
+    private(set) var messages: [ChatMessage] = [] {
+        didSet { cachedNames = nil }
+    }
+    @ObservationIgnored private var cachedNames: KnownNames?
     /// Messages written while offline, which go out once that changes.
     private(set) var waitingMessages = Set<UUID>()
     private(set) var quality: [UUID: CallQuality] = [:]
@@ -415,10 +420,10 @@ final class PhoneModel {
         if history.count > 3000 { history.removeLast(history.count - 3000) }
         Storage.save(history, to: "history.json")
         if record.isMissed && outcome == .missed {
-            NotificationManager.shared.notifyMissedCall(record, title: displayName(for: record.remoteUser, name: record.remoteName))
+            NotificationManager.shared.notifyMissedCall(record, title: displayName(for: record))
         }
         if case .failed = outcome, info.direction == .outgoing, let detail {
-            alert = AppAlert(title: "Call to \(displayName(for: info.remoteUser, name: info.remoteName)) failed", message: detail)
+            alert = AppAlert(title: "Call to \(displayName(for: info)) failed", message: detail)
         }
         refreshBadges()
     }
@@ -525,7 +530,7 @@ final class PhoneModel {
         if !target.lowercased().hasPrefix("sip") , let semi = target.firstIndex(of: ";") { target = String(target[..<semi]) }
         guard !target.trimmingCharacters(in: .whitespaces).isEmpty else { return }
 
-        let display = displayName(for: target.replacingOccurrences(of: "sip:", with: ""), name: nil)
+        let display = displayName(for: target.replacingOccurrences(of: "sip:", with: ""), name: nil, account: nil)
         if UserDefaults.standard.bool(forKey: Preferences.confirmLinkCalls) {
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
@@ -608,7 +613,7 @@ final class PhoneModel {
     }
 
     func searchMessages(_ query: String) -> MessageSearch {
-        MessageSearch(query, conversations: conversations, messages: messages) { displayName(for: $0.peer, name: $0.peerName) }
+        MessageSearch(query, conversations: conversations, messages: messages) { displayName(for: $0) }
     }
 
     /// Opens the conversation at this message.
@@ -772,7 +777,7 @@ final class PhoneModel {
     func recentPeople(matching query: String, limit: Int = 4) -> [RecentPerson] {
         let voicemail = Set(accounts.map(\.voicemailNumber))
         return RecentPerson.matching(query, conversations: conversations,
-                                     history: history.filter { !voicemail.contains($0.remoteUser) }, limit: limit) { displayName(for: $0, name: $1) }
+                                     history: history.filter { !voicemail.contains($0.remoteUser) }, limit: limit) { displayName(for: $0, name: $1, account: $2) }
     }
 
     private func received(_ incoming: IncomingMessage) {
@@ -785,7 +790,7 @@ final class PhoneModel {
         messages.append(message)
         Storage.save(messages, to: "messages.json")
         if !visible {
-            NotificationManager.shared.notifyMessage(message, title: displayName(for: message.peer, name: message.peerName))
+            NotificationManager.shared.notifyMessage(message, title: displayName(for: message.peer, name: message.peerName, account: message.accountID))
         } else if UserDefaults.standard.bool(forKey: Preferences.messageSounds) {
             NSSound(named: "Tink")?.play()
         }
@@ -809,13 +814,36 @@ final class PhoneModel {
 
     // MARK: - Presentation helpers
 
-    func displayName(for user: String, name: String?) -> String {
+    /// Who this is, if known: a contact, or else the name that came with this call or text, or with an earlier one.
+    func personName(for user: String, name: String?, account: UUID?) -> String? {
         if let contact = contacts.name(for: user) { return contact }
         if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { return name }
-        return PhoneNumber.pretty(user)
+        return knownNames.name(for: user, account: account)
     }
 
-    func displayName(for call: CallInfo) -> String { displayName(for: call.remoteUser, name: call.remoteName) }
+    func personName(for call: CallInfo) -> String? { personName(for: call.remoteUser, name: call.remoteName, account: call.accountID) }
+    func personName(for call: CallRecord) -> String? { personName(for: call.remoteUser, name: call.remoteName, account: call.accountID) }
+    func personName(for conversation: Conversation) -> String? {
+        personName(for: conversation.peer, name: conversation.peerName, account: conversation.accountID)
+    }
+
+    /// Their name, or the number if that's all there is.
+    func displayName(for user: String, name: String?, account: UUID?) -> String {
+        personName(for: user, name: name, account: account) ?? PhoneNumber.pretty(user)
+    }
+
+    func displayName(for call: CallInfo) -> String { personName(for: call) ?? PhoneNumber.pretty(call.remoteUser) }
+    func displayName(for call: CallRecord) -> String { personName(for: call) ?? PhoneNumber.pretty(call.remoteUser) }
+    func displayName(for conversation: Conversation) -> String { personName(for: conversation) ?? PhoneNumber.pretty(conversation.peer) }
+
+    private var knownNames: KnownNames {
+        // Read even when cached, so that views update when these change.
+        let (messages, history) = (messages, history)
+        if let cachedNames { return cachedNames }
+        let names = KnownNames(messages: messages, history: history)
+        cachedNames = names
+        return names
+    }
 
     func refreshBadges() {
         let count = missedCount + unreadCount

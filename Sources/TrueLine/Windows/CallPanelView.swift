@@ -63,7 +63,7 @@ private struct IncomingCallCard: View {
         Card {
             VStack(spacing: 12) {
                 HStack(spacing: 12) {
-                    Avatar(name: contact?.name ?? call.remoteName ?? "", imageData: contact?.thumbnail, size: 46)
+                    Avatar(name: model.personName(for: call) ?? "", imageData: contact?.thumbnail, size: 46)
                         .background(
                             Circle()
                                 .stroke(Color.callGreen.opacity(pulse ? 0 : 0.6), lineWidth: 2)
@@ -73,7 +73,7 @@ private struct IncomingCallCard: View {
                         Text(model.displayName(for: call))
                             .font(.system(size: 15, weight: .semibold))
                             .lineLimit(1)
-                        Text(subtitle(contact: contact))
+                        Text(subtitle)
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -101,9 +101,9 @@ private struct IncomingCallCard: View {
         .accessibilityLabel("Incoming call from \(model.displayName(for: call))")
     }
 
-    private func subtitle(contact: PhoneContact?) -> String {
+    private var subtitle: String {
         var parts: [String] = []
-        if contact != nil || call.remoteName != nil {
+        if model.personName(for: call) != nil {
             parts.append(model.contacts.label(for: call.remoteUser).map { "\($0) " } ?? "")
             parts[0] += PhoneNumber.pretty(call.remoteUser)
         }
@@ -123,6 +123,9 @@ private struct ActiveCallCard: View {
     @State private var showTransfer = false
     @State private var dtmfDigits = ""
     @State private var transferTarget = ""
+    /// Who they clicked, if not the first suggestion.
+    @State private var transferChoice: Suggestion?
+    @State private var notFound = false
     @AppStorage(Preferences.inputDevice) private var inputDevice = ""
     @AppStorage(Preferences.outputDevice) private var outputDevice = ""
     @FocusState private var keypadFocused: Bool
@@ -136,7 +139,7 @@ private struct ActiveCallCard: View {
                 header
 
                 VStack(spacing: 6) {
-                    Avatar(name: contact?.name ?? call.remoteName ?? "", imageData: contact?.thumbnail, size: 64)
+                    Avatar(name: model.personName(for: call) ?? "", imageData: contact?.thumbnail, size: 64)
                     Text(model.displayName(for: call))
                         .font(.system(size: 18, weight: .semibold))
                         .lineLimit(1)
@@ -146,7 +149,7 @@ private struct ActiveCallCard: View {
                         .foregroundStyle(ended ? Color.callRed : .secondary)
                     if ended {
                         EmptyView()
-                    } else if case .failed(let reason) = call.transfer {
+                    } else if case .failed(let reason) = call.transfer, !showTransfer {
                         Text("Transfer failed: \(reason)").font(.system(size: 11)).foregroundStyle(Color.callRed)
                     } else if call.transfer == .inProgress {
                         Text("Transferring…").font(.system(size: 11)).foregroundStyle(.secondary)
@@ -295,18 +298,28 @@ private struct ActiveCallCard: View {
         }
     }
 
+    private var transferSuggestions: [Suggestion] { model.callSuggestions(for: transferTarget, limit: 3, except: call.remoteUser) }
+
     private var transferField: some View {
-        VStack(spacing: 8) {
+        let people = transferSuggestions
+        return VStack(spacing: 8) {
             TextField("Transfer to number or name", text: $transferTarget)
                 .textFieldStyle(.roundedBorder)
                 .focused($transferFocused)
                 .onSubmit(transfer)
-            HStack {
-                Button("Cancel") {
-                    showTransfer = false
-                    transferTarget = ""
+                .onChange(of: transferTarget) {
+                    transferChoice = nil
+                    notFound = false
                 }
-                .keyboardShortcut(.cancelAction)
+            if notFound {
+                Text(Suggestion.notFound(transferTarget)).font(.system(size: 11)).foregroundStyle(Color.callRed)
+            }
+            CallSuggestions(people: people, highlighted: (transferChoice ?? Suggestion.toCall(transferTarget, from: people))?.id, showsPhone: false) {
+                transferChoice = $0
+            }
+            HStack {
+                Button("Cancel", action: closeTransfer)
+                    .keyboardShortcut(.cancelAction)
                 Spacer()
                 Group {
                     Button("Call First", action: callFirst)
@@ -327,17 +340,32 @@ private struct ActiveCallCard: View {
     }
 
     private func transfer() {
-        model.transfer(call.id, to: transferTarget)
-        transferTarget = ""
+        guard let number = takeTransferNumber() else { return }
+        model.transfer(call.id, to: number)
+    }
+
+    /// The number to transfer to, closing the field. If a name isn't found, it stays open and says so.
+    private func takeTransferNumber() -> String? {
+        guard !transferTarget.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        guard let number = transferChoice?.number ?? Suggestion.number(for: transferTarget, from: transferSuggestions) else {
+            notFound = true
+            return nil
+        }
+        closeTransfer()
+        return number
+    }
+
+    private func closeTransfer() {
         showTransfer = false
+        transferTarget = ""
+        transferChoice = nil
+        notFound = false
     }
 
     /// Puts this call on hold and dials the other person. The held call then offers to connect the two.
     private func callFirst() {
-        let target = transferTarget
-        transferTarget = ""
-        showTransfer = false
-        model.call(target, from: call.accountID)
+        guard let number = takeTransferNumber() else { return }
+        model.call(number, from: call.accountID)
     }
 }
 
@@ -383,7 +411,7 @@ private struct CompactCallCard: View {
         let contact = model.contacts.contact(for: call.remoteUser)
         Card {
             HStack(spacing: 10) {
-                Avatar(name: contact?.name ?? call.remoteName ?? "", imageData: contact?.thumbnail, size: 30)
+                Avatar(name: model.personName(for: call) ?? "", imageData: contact?.thumbnail, size: 30)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(model.displayName(for: call)).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     CallStatusText(call: call).font(.system(size: 11)).foregroundStyle(.secondary)
@@ -419,7 +447,7 @@ private struct HeldCallRow: View {
         Card {
             VStack(spacing: 8) {
                 HStack(spacing: 10) {
-                    Avatar(name: model.contacts.name(for: call.remoteUser) ?? call.remoteName ?? "", size: 28)
+                    Avatar(name: model.personName(for: call) ?? "", size: 28)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(model.displayName(for: call)).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
                         CallStatusText(call: call).font(.system(size: 11)).foregroundStyle(.secondary)

@@ -7,6 +7,7 @@ struct KeypadView: View {
     @State private var accountID: UUID?
     /// The number as the keys on screen left it.
     @State private var clicked = ""
+    @State private var notFound = false
 
     private let keys: [(String, String)] = [
         ("1", ""), ("2", "ABC"), ("3", "DEF"),
@@ -35,7 +36,10 @@ struct KeypadView: View {
 
                 // They push the keys down, so not while someone is clicking those.
                 if model.dialText != clicked {
-                    CallSuggestions(query: model.dialText) { model.call($0, from: selectedAccount?.id) }
+                    let people = model.callSuggestions(for: model.dialText)
+                    CallSuggestions(people: people, highlighted: Suggestion.toCall(model.dialText, from: people)?.id) {
+                        model.call($0.number, from: selectedAccount?.id)
+                    }
                 }
 
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(76), spacing: 18), count: 3), spacing: 14) {
@@ -87,6 +91,7 @@ struct KeypadView: View {
         .navigationTitle("Keypad")
         .focusOnAppear($fieldFocused)
         .onChange(of: model.dialFocusToken) { fieldFocused = true }
+        .onChange(of: model.dialText) { notFound = false }
     }
 
     private var accountPicker: some View {
@@ -116,7 +121,11 @@ struct KeypadView: View {
     @ViewBuilder
     private var matchLine: some View {
         let text = model.dialText
-        if let contact = model.contacts.contact(for: text), text.filter(\.isNumber).count >= 3 {
+        if notFound {
+            Text(Suggestion.notFound(text))
+                .font(.system(size: 13))
+                .foregroundStyle(Color.callRed)
+        } else if let contact = model.contacts.contact(for: text), text.filter(\.isNumber).count >= 3 {
             Text("\(contact.name) · \(model.contacts.label(for: text) ?? "phone")")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
@@ -159,54 +168,11 @@ struct KeypadView: View {
             if let last = model.history.first(where: { $0.direction == .outgoing }) { model.dialText = last.remoteUser }
             return
         }
-        let person = Suggestion.toCall(text.trimmingCharacters(in: .whitespaces), from: model.callSuggestions(for: text))
-        model.call(person?.number ?? text, from: selectedAccount?.id)
-    }
-}
-
-/// People to call: those you were in touch with lately, then your other contacts.
-private struct CallSuggestions: View {
-    @Environment(PhoneModel.self) private var model
-    var query: String
-    var call: (String) -> Void
-
-    var body: some View {
-        let people = model.callSuggestions(for: query)
-        let toCall = Suggestion.toCall(query.trimmingCharacters(in: .whitespaces), from: people)?.id
-        if !people.isEmpty {
-            VStack(spacing: 2) { ForEach(people) { row($0, isNext: $0.id == toCall) } }
-                .padding(4)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+        if let number = Suggestion.number(for: text, from: model.callSuggestions(for: text)) {
+            model.call(number, from: selectedAccount?.id)
+        } else {
+            notFound = true
         }
-    }
-
-    /// `isNext` marks the one Return calls.
-    private func row(_ person: Suggestion, isNext: Bool) -> some View {
-        Button {
-            call(person.number)
-        } label: {
-            HStack(spacing: 10) {
-                Avatar(name: person.avatarName, imageData: person.image, size: 26)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(person.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
-                    Text(person.detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer()
-                Image(systemName: "phone.fill").foregroundStyle(Color.callGreen).font(.system(size: 12))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(SuggestionButtonStyle())
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(isNext ? 0.09 : 0)))
-    }
-}
-
-private struct SuggestionButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(configuration.isPressed ? 0.12 : 0.0001)))
     }
 }
 
