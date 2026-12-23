@@ -6,6 +6,7 @@ struct MenuBarView: View {
     @Environment(PhoneModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.controlActiveState) private var activeState
     @State private var number = ""
     @State private var notFound = false
     @FocusState private var focused: Bool
@@ -117,6 +118,8 @@ struct MenuBarView: View {
         .padding(12)
         .frame(width: 330)
         .onAppear { focused = true }
+        // The first time it opens, the window can't take the focus yet when it appears.
+        .onChange(of: activeState) { if activeState == .key { focused = true } }
         .onChange(of: number) { notFound = false }
     }
 

@@ -236,6 +236,7 @@ private struct ActiveCallCard: View {
             }
             .buttonStyle(.borderless)
             .help("Compact view")
+            .accessibilityLabel("Compact view")
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
@@ -457,6 +458,7 @@ private struct CompactCallCard: View {
                 }
                 .buttonStyle(.plain)
                 .help(call.isMuted ? "Unmute" : "Mute")
+                .accessibilityLabel(call.isMuted ? "Unmute" : "Mute")
                 Button(action: expand) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .frame(width: 26, height: 26)
@@ -464,6 +466,7 @@ private struct CompactCallCard: View {
                 }
                 .buttonStyle(.plain)
                 .help("Show controls")
+                .accessibilityLabel("Show controls")
                 BigCallButton(kind: .end, size: 30) { model.hangup(call.id) }
             }
             .padding(10)
